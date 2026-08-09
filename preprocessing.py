@@ -20,11 +20,12 @@ except ImportError:
 # Slur vocabulary for cosine similarity matching
 # ─────────────────────────────────────────────
 BASE_SLURS = [
-    "myr", "myre", "thendi", "poori", "thayoli", "panni", "punda", "pundi",
-    "kundan", "kunna", "kundi", "patti", "kazhuveri", "nayinte", "naya",
+    "myr", "myre", "thendi", "poori", "thayoli", "punda", "pundi",
+    "kundan", "kunna", "kundi", "kazhuveri", "nayinte", "naya",
     "kazhutha", "naari", "nari", "paranari", "themaradi", "andi", "vaanam",
     "polayadi", "polayadimwone", "naye", "maramakri", "mayir", "mayire",
     "poor", "koothi", "funda", "funde", "funfde", "punde", "pundee", "pary", "kaziveri", "andikkannan", "moron",
+    "tholikettu", "pooran", "poorri", "myren", "myru", "shavame", "kundan", "kundimala", "thendikku",
     "തെണ്ടി", "മൈര്", "പൂറി", "തായോളി", "കുണ്ടൻ", "പന്നി",
     "നാറി", "വെടി", "കഴുവേറി", "തെമ്മാടി", "പട്ടി", "കഴുത", "വാണം"
 ]
@@ -32,7 +33,8 @@ BASE_SLURS = [
 SAFE_EXCEPTIONS = {
     "kashuvandi", "cashew", "apple", "pooryum",
     "lab", "wifi", "homework", "project", "exam", "class", "photo",
-    "panniyannu", "panniyanu", "paniyanu", "negha", "elsa", "amarnath", "juliyet"
+    "panniyannu", "panniyanu", "paniyanu", "negha", "elsa", "amarnath", "juliyet",
+    "nee", "nalla", "nallavan", "nallavanallee", "nallavanalee", "nalavanale"
 }
 
 # Precompute TF-IDF vectors for slurs
@@ -55,7 +57,7 @@ def apply_cosine_similarity(text, threshold=0.85):
     for word in words:
         clean_word = word.lower()
         clean_word = re.sub(r'(.)\1{2,}', r'\1\1', clean_word)
-        if clean_word in SAFE_EXCEPTIONS:
+        if clean_word in SAFE_EXCEPTIONS or len(clean_word) <= 3:
             processed_words.append(word)
             continue
         word_vector = _vectorizer.transform([clean_word])
@@ -84,17 +86,8 @@ def apply_cosine_similarity(text, threshold=0.85):
                         processed_words.append(BASE_SLURS[root_best_idx])
                         stripped_match = True
                         break
-            if not stripped_match and jellyfish:
-                # Phonetic Fallback: If math missed it closely, check if it sounds exactly like a slur
-                sx = jellyfish.soundex(clean_word)
-                if sx in SLUR_SOUNDEXES:
-                    # Find the first base slur that matches this soundex and replace it
-                    for s in BASE_SLURS:
-                        if jellyfish.soundex(s) == sx:
-                            processed_words.append(s)
-                            stripped_match = True
-                            break
-                            
+            # Phonetic Fallback removed because English Soundex causes massive false positives in Manglish
+            # (e.g., 'parayamo' and 'pooran' both evaluate to P650)
             if not stripped_match:
                 processed_words.append(word)
     return " ".join(processed_words)
@@ -107,6 +100,9 @@ def preprocess_text(text):
     # Convert everything to lowercase immediately to prevent capitalization bypasses
     text = text.lower()
     
+    # Remove special characters inserted to bypass filters (e.g. m@yree -> myree)
+    text = re.sub(r'[^a-z0-9\s]', '', text)
+    
     # ── Explicit Disambiguation Rules ──
     text = re.sub(r'\bchettan\b', 'brother', text)
     text = re.sub(r'\bchettaa\b', 'brother', text)
@@ -116,6 +112,16 @@ def preprocess_text(text):
     text = re.sub(r'\beta\b', 'eda', text)
     text = re.sub(r'\bnjan\b', 'me', text)
     text = re.sub(r'\bkanune+\b', 'seeing', text)
+
+    # ── Sub-word Tokenization (Splitting fused slang) ──
+    # Trolls often fuse pronouns with slurs to bypass tokenizers (e.g. "ninteachanoru")
+    prefixes = ['ninte', 'avante', 'avalde', 'oru', 'nee', 'avan', 'aval', 'valiya', 'nalla', 'ee', 'aa', 'eda', 'poda', 'edi']
+    for prefix in prefixes:
+        text = re.sub(rf'\b({prefix})([a-z]{{3,}})\b', r'\1 \2', text)
+    
+    suffixes = ['oru', 'aane', 'aanu', 'anennu', 'mathram', 'pole']
+    for suffix in suffixes:
+        text = re.sub(rf'\b([a-z]{{3,}})({suffix})\b', r'\1 \2', text)
 
     # ── Protect "eda / edaa" — casual Malayalam address term (like 'hey') ──
     # It is commonly used as a friendly address word, not an insult.
@@ -189,7 +195,7 @@ def preprocess_text(text):
 
     # ── Protect food poori ──
     text = re.sub(
-        r'\bpoor(?:i|yum)\s+(?:and\s+)?(?:curry|bhaji|masala|undakan|kazhikan|kazhikam|ishtamano|chood)(?:um)?\b',
+        r'\bpoor(?:i|yum)\s+(?:\w+\s+){0,3}(?:and\s+)?(?:curry|bhaji|masala|undakan|kazhikan|kazhikam|ishtamano|chood)(?:um)?\b',
         'food', text
     )
 
@@ -220,58 +226,57 @@ def preprocess_text(text):
     text = " ".join([w for w in words if w])
 
     # ── Neutralize over-fitted pronouns/words ──
-    text = re.sub(r'\bfriend(?:s)?\b', 'friend', text)
-    text = re.sub(r'\bninte\b', 'friend', text)
-    text = re.sub(r'\bninak(?:k)?(?:oke|ku|kku|um|e|)\b', 'friend', text)  # ninakoke, ninakku, ninak
-    text = re.sub(r'\bninak(?:k)?\s+oke\b', 'friend', text) # ninak oke (with space)
-    text = re.sub(r'\bninak(?:k)?\s+oke\b', 'friend', text) # ninak oke (with space)
+    text = re.sub(r'\bfriend(?:s)?\b', 'person', text)
+    text = re.sub(r'\bninte\b', 'person', text)
+    text = re.sub(r'\bninak(?:k)?(?:oke|ku|kku|um|e|)\b', 'person', text)  # ninakoke, ninakku, ninak
+    text = re.sub(r'\bninak(?:k)?\s+oke\b', 'person', text) # ninak oke (with space)
     
     # Female pronouns (often tied to misogynistic bias in training data)
-    text = re.sub(r'\baval\b', 'friend', text)
-    text = re.sub(r'\bavalude\b', 'friend', text)
-    text = re.sub(r'\bavalk\b', 'friend', text)
-    text = re.sub(r'\bavalkk\b', 'friend', text)
-    text = re.sub(r'\bavale\b', 'friend', text)
-    text = re.sub(r'\bavalodu\b', 'friend', text)
-    text = re.sub(r'\bival\b', 'friend', text)
-    text = re.sub(r'\bivalude\b', 'friend', text)
-    text = re.sub(r'\bivalk\b', 'friend', text)
-    text = re.sub(r'\bivalkk\b', 'friend', text)
-    text = re.sub(r'\bivale\b', 'friend', text)
-    text = re.sub(r'\bivalodu\b', 'friend', text)
+    text = re.sub(r'\baval\b', 'person', text)
+    text = re.sub(r'\bavalude\b', 'person', text)
+    text = re.sub(r'\bavalk\b', 'person', text)
+    text = re.sub(r'\bavalkk\b', 'person', text)
+    text = re.sub(r'\bavale\b', 'person', text)
+    text = re.sub(r'\bavalodu\b', 'person', text)
+    text = re.sub(r'\bival\b', 'person', text)
+    text = re.sub(r'\bivalude\b', 'person', text)
+    text = re.sub(r'\bivalk\b', 'person', text)
+    text = re.sub(r'\bivalkk\b', 'person', text)
+    text = re.sub(r'\bivale\b', 'person', text)
+    text = re.sub(r'\bivalodu\b', 'person', text)
     
     # Group pronouns (often tied to communal bias)
-    text = re.sub(r'\bavar\b', 'friend', text)
-    text = re.sub(r'\bavarude\b', 'friend', text)
-    text = re.sub(r'\bavark\b', 'friend', text)
-    text = re.sub(r'\bavarkk\b', 'friend', text)
-    text = re.sub(r'\bavare\b', 'friend', text)
-    text = re.sub(r'\bavaroke\b', 'friend', text)
+    text = re.sub(r'\bavar\b', 'person', text)
+    text = re.sub(r'\bavarude\b', 'person', text)
+    text = re.sub(r'\bavark\b', 'person', text)
+    text = re.sub(r'\bavarkk\b', 'person', text)
+    text = re.sub(r'\bavare\b', 'person', text)
+    text = re.sub(r'\bavaroke\b', 'person', text)
     
     # Male pronouns (often tied to targeted bullying bias)
-    text = re.sub(r'\bavan\b', 'friend', text)
-    text = re.sub(r'\bavante\b', 'friend', text)
-    text = re.sub(r'\bavane\b', 'friend', text)
-    text = re.sub(r'\bavank\b', 'friend', text)
-    text = re.sub(r'\bivan\b', 'friend', text)
-    text = re.sub(r'\bivante\b', 'friend', text)
-    text = re.sub(r'\bivane\b', 'friend', text)
+    text = re.sub(r'\bavan\b', 'person', text)
+    text = re.sub(r'\bavante\b', 'person', text)
+    text = re.sub(r'\bavane\b', 'person', text)
+    text = re.sub(r'\bavank\b', 'person', text)
+    text = re.sub(r'\bivan\b', 'person', text)
+    text = re.sub(r'\bivante\b', 'person', text)
+    text = re.sub(r'\bivane\b', 'person', text)
     
     # Other over-fitted words
-    text = re.sub(r'\benthinte\b', 'friend', text)
-    text = re.sub(r'\bda\b', 'friend', text)
-    text = re.sub(r'\bmari\b', 'friend', text)
-    text = re.sub(r'\bangot\b', 'friend', text)
-    text = re.sub(r'\basugam\b', 'friend', text)
-    text = re.sub(r'\bmaryada(?:k|kku)?\b', 'friend', text)
+    text = re.sub(r'\benthinte\b', 'person', text)
+    text = re.sub(r'\bda\b', 'person', text)
+    text = re.sub(r'\bmari\b', 'person', text)
+    text = re.sub(r'\bangot\b', 'person', text)
+    text = re.sub(r'\basugam\b', 'person', text)
+    text = re.sub(r'\bmaryada(?:k|kku)?\b', 'person', text)
 
     # ── Neutralize affectionate terms (prevent false positives) ──
-    text = re.sub(r'\bkunje\b', 'friend', text)
-    text = re.sub(r'\bkunju\b', 'friend', text)
-    text = re.sub(r'\bmone\b', 'friend', text)
-    text = re.sub(r'\bmuthe\b', 'friend', text)
-    text = re.sub(r'\bkutta\b', 'friend', text)
-    text = re.sub(r'\bmakane\b', 'friend', text)
+    text = re.sub(r'\bkunje\b', 'person', text)
+    text = re.sub(r'\bkunju\b', 'person', text)
+    text = re.sub(r'\bmone\b', 'person', text)
+    text = re.sub(r'\bmuthe\b', 'person', text)
+    text = re.sub(r'\bkutta\b', 'person', text)
+    text = re.sub(r'\bmakane\b', 'person', text)
 
     # ── Cosine similarity catch-all ──
     text = apply_cosine_similarity(text)
