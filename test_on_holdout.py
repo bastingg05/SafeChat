@@ -61,7 +61,8 @@ for (_, row), preds in zip(df.iterrows(), classifier(KeyDataset(hf_dataset, "tex
         "text": row["text"],
         "true_label": row["true_binary"],
         "predicted": predicted,
-        "correct": row["true_binary"] == predicted
+        "correct": row["true_binary"] == predicted,
+        "offensive_score": offensive_score
     })
 
 df_results = pd.DataFrame(results)
@@ -100,5 +101,19 @@ plt.tight_layout()
 plt.savefig('confusion_matrix_human.png', dpi=300)
 plt.close()
 
-print("Saved → confusion_matrix_human.png")
+print("Saved 📊 confusion_matrix_human.png")
+
+# 5. Save Confidence Histogram
+plt.figure(figsize=(8, 6))
+sns.histplot(data=df_results, x="offensive_score", hue="true_label", bins=50, kde=False, palette={"Not_offensive": "blue", "Offensive": "red"}, multiple="layer", alpha=0.5)
+plt.axvline(0.8, color='black', linestyle='--', label='Threshold (0.8)')
+plt.title('AI Confidence Distribution (Real Human Data)', fontsize=14)
+plt.xlabel('Predicted Offensive Probability')
+plt.ylabel('Number of Sentences')
+plt.legend(title="Actual Label")
+plt.tight_layout()
+plt.savefig('confidence_histogram_human.png', dpi=300)
+plt.close()
+
+print("Saved 📊 confidence_histogram_human.png")
 print("\n✅  Real-world evaluation complete!")
