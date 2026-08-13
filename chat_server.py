@@ -12,7 +12,11 @@ import csv
 import os
 import uuid
 from datetime import datetime
+
+os.environ['KMP_DUPLICATE_LIB_OK'] = 'True'
+import pandas as pd
 from flask import Flask, request, jsonify, make_response, send_file
+from preprocessing import preprocess_text, BASE_SLURS
 from flask_socketio import SocketIO
 from transformers import pipeline
 import re
@@ -132,43 +136,19 @@ LABEL_META = {
     "Off_target_ind":          {"display": "Personal Attack",       "severity": "high"},
 }
 
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
-from preprocessing import preprocess_text, BASE_SLURS
-import numpy as np
+import chromadb
+from chromadb.utils import embedding_functions
 
-# --- Build KNN Dataset Cache ---
-print("Building KNN Dataset Cache for Smart Bypass...")
-KNN_TEXTS = []
-KNN_LABELS = []
-
-# Load training dataset
-train_csv = os.path.join(os.path.dirname(__file__), "train_only.csv")
-if os.path.exists(train_csv):
-    with open(train_csv, "r", encoding="utf-8") as f:
-        reader = csv.reader(f, delimiter="\t")
-        for row in reader:
-            if len(row) >= 2:
-                KNN_TEXTS.append(row[0].strip().lower())
-                KNN_LABELS.append(row[1].strip())
-
-# Load verified feedback dataset
-if os.path.exists(DATASET_PATH):
-    with open(DATASET_PATH, "r", encoding="utf-8") as f:
-        reader = csv.reader(f, delimiter="\t", quoting=csv.QUOTE_NONE)
-        for row in reader:
-            if len(row) >= 2:
-                KNN_TEXTS.append(row[0].strip().lower())
-                KNN_LABELS.append(row[1].strip())
-
-# Fit TF-IDF on all texts
-if KNN_TEXTS:
-    knn_vectorizer = TfidfVectorizer(analyzer='char', ngram_range=(3, 5))
-    knn_matrix = knn_vectorizer.fit_transform(KNN_TEXTS)
-    print(f"KNN Cache built with {len(KNN_TEXTS)} examples.")
-else:
-    knn_vectorizer = None
-    knn_matrix = None
+# --- Connect to ChromaDB Semantic Search ---
+print("Connecting to ChromaDB Semantic Search Index...")
+try:
+    chroma_client = chromadb.PersistentClient(path="./chroma_data")
+    sentence_transformer_ef = embedding_functions.SentenceTransformerEmbeddingFunction(model_name="paraphrase-multilingual-MiniLM-L12-v2")
+    chroma_collection = chroma_client.get_collection(name="safechat_history", embedding_function=sentence_transformer_ef)
+    print(f"ChromaDB connected! Indexed sentences: {chroma_collection.count()}")
+except Exception as e:
+    print(f"Warning: Could not connect to ChromaDB: {e}")
+    chroma_collection = None
 # -------------------------------
 
 def classify(text: str, is_audio: bool = False) -> dict:
@@ -191,27 +171,35 @@ def classify(text: str, is_audio: bool = False) -> dict:
             "all_scores": {forced_label: 1.0}
         }
 
-    # 1.5 Check KNN Cache (Fuzzy Bypass)
-    if knn_vectorizer is not None:
-        user_vec = knn_vectorizer.transform([raw_text])
-        sims = cosine_similarity(user_vec, knn_matrix)[0]
-        best_idx = np.argmax(sims)
-        best_score = sims[best_idx]
-        
-        if best_score >= 0.75:
-            knn_label = KNN_LABELS[best_idx]
-            print(f"Bypassing AI -> KNN Fuzzy Cache hit! Score: {best_score:.3f}, Label: {knn_label}")
-            is_offensive = knn_label != "Not_offensive"
-            meta = LABEL_META.get(knn_label, {"display": knn_label, "severity": "high" if is_offensive else "safe"})
-            return {
-                "label": knn_label,
-                "label_display": meta["display"],
-                "offensive_score": 1.0 if is_offensive else 0.0,
-                "safe_score": 0.0 if is_offensive else 1.0,
-                "is_offensive": is_offensive,
-                "bucket": meta["severity"],
-                "all_scores": {knn_label: 1.0}
-            }
+    # 1.5 Check ChromaDB (Semantic Search Bypass)
+    if chroma_collection is not None:
+        try:
+            chroma_results = chroma_collection.query(
+                query_texts=[raw_text],
+                n_results=5
+            )
+            # In ChromaDB with cosine space, distance = 1 - cosine_similarity.
+            # So a distance < 0.15 means > 85% similarity (a very strong match).
+            distances = chroma_results.get('distances', [[1.0]])[0]
+            metadatas = chroma_results.get('metadatas', [[{}]])[0]
+            
+            if distances and distances[0] < 0.15:
+                best_label = metadatas[0].get('label', 'Not_offensive')
+                print(f"Bypassing AI -> ChromaDB Semantic Search hit! Distance: {distances[0]:.3f}, Label: {best_label}")
+                
+                is_offensive = best_label != "Not_offensive"
+                meta = LABEL_META.get(best_label, {"display": best_label, "severity": "high" if is_offensive else "safe"})
+                return {
+                    "label": best_label,
+                    "label_display": meta["display"],
+                    "offensive_score": 1.0 if is_offensive else 0.0,
+                    "safe_score": 0.0 if is_offensive else 1.0,
+                    "is_offensive": is_offensive,
+                    "bucket": meta["severity"],
+                    "all_scores": {best_label: 1.0}
+                }
+        except Exception as e:
+            print(f"ChromaDB Query Error: {e}")
 
     # 2. Normal AI Pipeline
     if is_audio:
@@ -428,6 +416,19 @@ def feedback():
             msg.get("offensive_score", ""),
             msg.get("label", ""),
         ])
+        
+    # 3. Inject into ChromaDB in Real-Time
+    if chroma_collection is not None:
+        try:
+            doc_id = f"feedback_{mid}"
+            chroma_collection.add(
+                documents=[text],
+                metadatas=[{"label": user_label}],
+                ids=[doc_id]
+            )
+            print(f"Injected new feedback into ChromaDB: {text} -> {user_label}")
+        except Exception as e:
+            print(f"Failed to inject into ChromaDB: {e}")
 
     save_chat_history()
 
@@ -478,6 +479,19 @@ def classify_message():
             msg.get("label", ""),
             f"user_classify:{classification}",
         ])
+        
+    # 3. Inject into ChromaDB in Real-Time
+    if chroma_collection is not None:
+        try:
+            doc_id = f"classify_{mid}"
+            chroma_collection.add(
+                documents=[msg["text"]],
+                metadatas=[{"label": train_label}],
+                ids=[doc_id]
+            )
+            print(f"Injected new classification into ChromaDB: {msg['text']} -> {train_label}")
+        except Exception as e:
+            print(f"Failed to inject into ChromaDB: {e}")
 
     save_chat_history()
 

@@ -41,3 +41,7 @@ icfoss_report.*
 
 # Archived / retired scripts (kept locally only)
 archive/
+
+chroma_data/
+out.txt
+err.txt

@@ -16,3 +16,5 @@ faster-whisper==1.2.1
 jellyfish
 flask-socketio
 eventlet
+chromadb
+sentence-transformers

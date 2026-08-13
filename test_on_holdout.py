@@ -1,0 +1,104 @@
+import pandas as pd
+from transformers import pipeline
+from sklearn.metrics import (
+    accuracy_score, precision_score, recall_score,
+    f1_score, classification_report, confusion_matrix
+)
+import matplotlib.pyplot as plt
+import seaborn as sns
+import os
+import sys
+
+sys.stdout.reconfigure(encoding='utf-8')
+
+print("="*50)
+print("EVALUATING MODEL ON REAL HUMAN HOLDOUT DATA")
+print("="*50)
+
+# 1. Load the holdout dataset (real human data, 20% locked away)
+HOLDOUT_CSV = "test_holdout.csv"
+if not os.path.exists(HOLDOUT_CSV):
+    print(f"ERROR: {HOLDOUT_CSV} not found!")
+    exit(1)
+
+df = pd.read_csv(HOLDOUT_CSV, sep='\t', header=None, names=['text', 'label'], on_bad_lines='skip')
+df = df.dropna(subset=['text', 'label'])
+df['text'] = df['text'].astype(str)
+
+print(f"Loaded {len(df)} real human sentences from the holdout vault.\n")
+
+# Map 5-class labels to Binary (Offensive / Not_offensive) for guardrail metrics
+SAFE_LABELS = {"Not_offensive", "Not_in_intended_language"}
+
+def map_binary(label):
+    return "Not_offensive" if label in SAFE_LABELS else "Offensive"
+
+df['true_binary'] = df['label'].apply(map_binary)
+
+# 2. Load the model and preprocessing
+print("Loading AI model from ./finetuned_model ...")
+MODEL_DIR = "./finetuned_model"
+from preprocessing import preprocess_text
+from datasets import Dataset
+from transformers.pipelines.pt_utils import KeyDataset
+
+classifier = pipeline("text-classification", model=MODEL_DIR, top_k=None)
+print("Model loaded. Running inference... (This will take a minute!)\n")
+
+# Preprocess
+processed_texts = [preprocess_text(row["text"]) for _, row in df.iterrows()]
+hf_dataset = Dataset.from_dict({"text": processed_texts})
+
+results = []
+# Iterate through predictions
+for (_, row), preds in zip(df.iterrows(), classifier(KeyDataset(hf_dataset, "text"), batch_size=32)):
+    safe_score = sum(r["score"] for r in preds if r["label"] in SAFE_LABELS)
+    offensive_score = 1.0 - safe_score
+    is_offensive = offensive_score > 0.8
+    predicted = "Offensive" if is_offensive else "Not_offensive"
+    
+    results.append({
+        "text": row["text"],
+        "true_label": row["true_binary"],
+        "predicted": predicted,
+        "correct": row["true_binary"] == predicted
+    })
+
+df_results = pd.DataFrame(results)
+
+# 3. Compute Metrics
+true_labels = df_results["true_label"].tolist()
+pred_labels = df_results["predicted"].tolist()
+
+accuracy  = accuracy_score(true_labels, pred_labels)
+precision = precision_score(true_labels, pred_labels, pos_label="Offensive", zero_division=0)
+recall    = recall_score(true_labels, pred_labels, pos_label="Offensive", zero_division=0)
+f1        = f1_score(true_labels, pred_labels, pos_label="Offensive", zero_division=0)
+
+print("=" * 55)
+print("   REAL-WORLD EVALUATION RESULTS")
+print("=" * 55)
+print(f"  Test Set Size  : {len(df_results)} real sentences")
+print(f"  Accuracy       : {accuracy * 100:.2f}%")
+print(f"  Precision      : {precision * 100:.2f}%")
+print(f"  Recall         : {recall * 100:.2f}%")
+print(f"  F1-Score       : {f1 * 100:.2f}%")
+print("=" * 55)
+print("\nDetailed Classification Report:")
+print(classification_report(true_labels, pred_labels, zero_division=0))
+
+# 4. Save Visualizations
+labels_order = ["Not_offensive", "Offensive"]
+cm = confusion_matrix(true_labels, pred_labels, labels=labels_order)
+
+plt.figure(figsize=(8, 6))
+sns.heatmap(cm, annot=True, fmt='d', cmap='Blues', xticklabels=labels_order, yticklabels=labels_order)
+plt.title('Honest Confusion Matrix\n(Real Human Holdout Data)', fontsize=14)
+plt.ylabel('Ground Truth')
+plt.xlabel('AI Predicted')
+plt.tight_layout()
+plt.savefig('confusion_matrix_human.png', dpi=300)
+plt.close()
+
+print("Saved → confusion_matrix_human.png")
+print("\n✅  Real-world evaluation complete!")
