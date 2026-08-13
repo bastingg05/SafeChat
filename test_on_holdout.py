@@ -16,7 +16,7 @@ print("EVALUATING MODEL ON REAL HUMAN HOLDOUT DATA")
 print("="*50)
 
 # 1. Load the holdout dataset (real human data, 20% locked away)
-HOLDOUT_CSV = "test_holdout.csv"
+HOLDOUT_CSV = "datasets/test_holdout.csv"
 if not os.path.exists(HOLDOUT_CSV):
     print(f"ERROR: {HOLDOUT_CSV} not found!")
     exit(1)

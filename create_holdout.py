@@ -14,9 +14,9 @@ import pandas as pd
 from sklearn.model_selection import train_test_split
 import os
 
-FULL_CSV = "mal_full_offensive_train.csv"
-TRAIN_CSV = "train_only.csv"
-HOLDOUT_CSV = "test_holdout.csv"
+FULL_CSV = "datasets/mal_full_offensive_train.csv"
+TRAIN_CSV = "datasets/train_only.csv"
+HOLDOUT_CSV = "datasets/test_holdout.csv"
 
 print("="*50)
 print("CREATING HONEST HOLDOUT SPLIT")
@@ -26,14 +26,14 @@ print("="*50)
 df_raw = pd.read_csv(FULL_CSV, sep='\t', header=None, names=['text', 'label', 'extra'], on_bad_lines='skip')
 
 # Merge User Chat Dataset
-if os.path.exists("user_chat_dataset.csv"):
-    df_user = pd.read_csv("user_chat_dataset.csv", sep='\t', header=None, names=['text', 'label', 'extra'], on_bad_lines='skip')
+if os.path.exists("datasets/user_chat_dataset.csv"):
+    df_user = pd.read_csv("datasets/user_chat_dataset.csv", sep='\t', header=None, names=['text', 'label', 'extra'], on_bad_lines='skip')
     df_raw = pd.concat([df_raw, df_user], ignore_index=True)
 
 # Merge Feedback Log
-if os.path.exists("feedback_log.csv"):
+if os.path.exists("datasets/feedback_log.csv"):
     try:
-        df_feed = pd.read_csv("feedback_log.csv", header=None, on_bad_lines='skip')
+        df_feed = pd.read_csv("datasets/feedback_log.csv", header=None, on_bad_lines='skip')
         if not df_feed.empty and len(df_feed.columns) >= 4:
             df_f_clean = pd.DataFrame()
             df_f_clean['text'] = df_feed[2]

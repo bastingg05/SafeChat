@@ -8,7 +8,7 @@ print("="*50)
 print("BUILDING CHROMADB VECTOR DATABASE")
 print("="*50)
 
-TRAIN_CSV = "train_only.csv"
+TRAIN_CSV = "datasets/train_only.csv"
 if not os.path.exists(TRAIN_CSV):
     print(f"Error: {TRAIN_CSV} not found! Please run create_holdout.py first.")
     exit(1)

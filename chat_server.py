@@ -61,12 +61,15 @@ def handle_options():
         resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
         return resp
 
-DATASET_PATH = os.path.join(os.path.dirname(__file__), "mal_full_offensive_train.csv")
-FEEDBACK_LOG  = os.path.join(os.path.dirname(__file__), "feedback_log.csv")
+DATASET_PATH = os.path.join(os.path.dirname(__file__), "datasets", "mal_full_offensive_train.csv")
+FEEDBACK_LOG  = os.path.join(os.path.dirname(__file__), "datasets", "feedback_log.csv")
 # Dynamically protect the names of logged-in users from AI bias
 ACTIVE_USERNAMES = set()
 MODEL_DIR     = os.path.join(os.path.dirname(__file__), "finetuned_model")
-USER_CHAT_DATASET = os.path.join(os.path.dirname(__file__), "user_chat_dataset.csv")
+
+# Also let's keep a history of real user messages for potential later analysis
+# (Ensure we never store PII. Just anonymous text + labels)
+USER_CHAT_DATASET = os.path.join(os.path.dirname(__file__), "datasets", "user_chat_dataset.csv")
 
 # Load existing chat texts to prevent duplication
 saved_chat_texts = set()

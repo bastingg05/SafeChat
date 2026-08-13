@@ -4,8 +4,8 @@ from datasets import Dataset
 from transformers import AutoTokenizer, AutoModelForSequenceClassification, Trainer, TrainingArguments
 
 print("Loading dataset...")
-# Use train_only.csv (80% holdout split) — never the full CSV, to prevent data leakage
-df_raw = pd.read_csv('train_only.csv', sep='\t', header=None, names=['text', 'label', 'extra'], on_bad_lines='skip')
+# Use datasets/train_only.csv (80% holdout split) — never the full CSV, to prevent data leakage
+df_raw = pd.read_csv('datasets/train_only.csv', sep='\t', header=None, names=['text', 'label', 'extra'], on_bad_lines='skip')
 
 # Drop exact duplicates, keeping the LAST instance (so user feedback overrides)
 df = df_raw.dropna(subset=['text', 'label']).drop_duplicates(subset=['text'], keep='last')

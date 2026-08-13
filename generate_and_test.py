@@ -122,7 +122,7 @@ print("Saved generated test dataset → generated_test_dataset.csv\n")
 # 2. VERIFY NO OVERLAP WITH TRAINING DATA
 # ─────────────────────────────────────────────────────────
 print("Checking for overlap with training data...")
-df_train = pd.read_csv('mal_full_offensive_train.csv', sep='\t', header=None,
+df_train = pd.read_csv('datasets/mal_full_offensive_train.csv', sep='\t', header=None,
                        names=['text', 'label', 'extra'], on_bad_lines='skip')
 train_texts = set(df_train['text'].dropna().str.strip().str.lower())
 gen_texts = set(df_gen['text'].str.strip().str.lower())

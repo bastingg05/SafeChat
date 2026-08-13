@@ -45,3 +45,5 @@ archive/
 chroma_data/
 out.txt
 err.txt
+
+datasets/
