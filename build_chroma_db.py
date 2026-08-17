@@ -21,9 +21,18 @@ df['text'] = df['text'].astype(str)
 # Filter out empty or whitespace-only strings
 df = df[df['text'].str.strip() != '']
 
+from preprocessing import preprocess_text
+
 texts = df['text'].tolist()
 labels = df['label'].tolist()
-print(f"Total sentences to index: {len(texts)}")
+print(f"Total raw sentences loaded: {len(texts)}")
+
+print("Preprocessing dataset (this may take a minute depending on dataset size)...")
+processed_texts = []
+for t in tqdm(texts, desc="Preprocessing"):
+    processed_texts.append(preprocess_text(t))
+
+print(f"Total preprocessed sentences to index: {len(processed_texts)}")
 
 print("2. Initializing ChromaDB Client...")
 # Persistent client that saves to disk
@@ -48,9 +57,9 @@ collection = chroma_client.create_collection(
 
 print("4. Embedding and inserting documents into ChromaDB (This will take time)...")
 batch_size = 5000
-for i in tqdm(range(0, len(texts), batch_size)):
-    end_idx = min(i + batch_size, len(texts))
-    batch_texts = texts[i:end_idx]
+for i in tqdm(range(0, len(processed_texts), batch_size)):
+    end_idx = min(i + batch_size, len(processed_texts))
+    batch_texts = processed_texts[i:end_idx]
     batch_labels = labels[i:end_idx]
     
     # Create unique IDs for each document

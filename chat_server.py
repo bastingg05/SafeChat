@@ -174,19 +174,42 @@ def classify(text: str, is_audio: bool = False) -> dict:
             "all_scores": {forced_label: 1.0}
         }
 
+    # 1.2 Hardcoded bypass for 'nallavan' and variants to prevent ChromaDB false positives
+    if re.search(r'\bnalla(?:van|vanee|vana|vane|vanallee|vanalee|vanale|kutti)?\b', raw_text):
+        print(f"Bypassing AI & ChromaDB -> Hardcoded safe hit for '{raw_text}'")
+        return {
+            "label": "Not_offensive",
+            "label_display": "Safe",
+            "offensive_score": 0.0,
+            "safe_score": 1.0,
+            "is_offensive": False,
+            "bucket": "safe",
+            "all_scores": {"Not_offensive": 1.0}
+        }
+
+    # 1.3 Preprocess text before semantic search
+    if is_audio:
+        # Voice input: already in Malayalam script, feed directly to model (no transliteration)
+        processed_text = text.strip()
+        print(f"Voice input (Malayalam script, no transliteration): '{processed_text}'")
+    else:
+        # Typed input: Manglish, apply full preprocessing with transliteration
+        processed_text = preprocess_text(text)
+        print(f"Normalized & Transliterated: '{text}' -> '{processed_text}'")
+
     # 1.5 Check ChromaDB (Semantic Search Bypass)
     if chroma_collection is not None:
         try:
             chroma_results = chroma_collection.query(
-                query_texts=[raw_text],
-                n_results=5
+                query_texts=[processed_text],
+                n_results=1
             )
             # In ChromaDB with cosine space, distance = 1 - cosine_similarity.
-            # So a distance < 0.15 means > 85% similarity (a very strong match).
+            # So a distance < 0.05 means > 95% similarity (a nearly exact match).
             distances = chroma_results.get('distances', [[1.0]])[0]
             metadatas = chroma_results.get('metadatas', [[{}]])[0]
             
-            if distances and distances[0] < 0.15:
+            if distances and distances[0] < 0.05:
                 best_label = metadatas[0].get('label', 'Not_offensive')
                 print(f"Bypassing AI -> ChromaDB Semantic Search hit! Distance: {distances[0]:.3f}, Label: {best_label}")
                 
@@ -205,15 +228,6 @@ def classify(text: str, is_audio: bool = False) -> dict:
             print(f"ChromaDB Query Error: {e}")
 
     # 2. Normal AI Pipeline
-    if is_audio:
-        # Voice input: already in Malayalam script, feed directly to model (no transliteration)
-        processed_text = text.strip()
-        print(f"Voice input (Malayalam script, no transliteration): '{processed_text}'")
-
-    else:
-        # Typed input: Manglish, apply full preprocessing with transliteration
-        processed_text = preprocess_text(text)
-        print(f"Normalized & Transliterated: '{text}' -> '{processed_text}'")
 
     # Intercept single safe words
     if processed_text.strip() == "friend":
@@ -229,15 +243,18 @@ def classify(text: str, is_audio: bool = False) -> dict:
 
     # Protect safe words/names from AI bias by replacing them with a neutral token
     from preprocessing import SAFE_EXCEPTIONS
-    import re
     
     ai_input_text = processed_text
     
     # Food Context Gating: protect 'poori' when talking about food
-    FOOD_WORDS = ["kadala", "curry", "kizhangu", "masala", "bhakshanam", "food", "kazhichu", "kazhikan", "chappathi", "dosa", "idli", "vada"]
-    if "poori" in ai_input_text:
+    FOOD_WORDS = [
+        "kadala", "curry", "kizhangu", "masala", "bhakshanam", "food", 
+        "kazhich", "kazich", "kazik", "kazhikan", "chappathi", "dosa", 
+        "idli", "vada", "uchak", "ravile", "rathri", "breakfast", "lunch", "dinner", "tinnu", "thinnu"
+    ]
+    if re.search(r'\bpoor[iy]*\b', ai_input_text):
         if any(food in ai_input_text for food in FOOD_WORDS):
-            ai_input_text = re.sub(r'\bpoori\w*\b', 'friend', ai_input_text)
+            ai_input_text = re.sub(r'\bpoor[iy]*\b', 'friend', ai_input_text)
             print(f"Food Context Gating triggered! Neutralized 'poori' -> '{ai_input_text}'")
     for safe_word in SAFE_EXCEPTIONS:
         ai_input_text = re.sub(rf'\b{re.escape(safe_word)}\b', 'friend', ai_input_text)
@@ -246,7 +263,8 @@ def classify(text: str, is_audio: bool = False) -> dict:
         if active_user:
             ai_input_text = re.sub(rf'\b{re.escape(active_user)}\b', 'friend', ai_input_text)
 
-    raw = classifier(ai_input_text)
+    model_input = ai_input_text
+    raw = classifier(model_input)
     results = raw[0] if (raw and isinstance(raw[0], list)) else raw
 
     safe_score      = sum(r["score"] for r in results if r["label"] in SAFE_LABELS)
@@ -598,4 +616,5 @@ if __name__ == "__main__":
     signal.signal(signal.SIGINT, graceful_shutdown)
     print(f"\n[{datetime.now().strftime('%H:%M:%S')}] Booting chat server with WebSockets at http://127.0.0.1:5000")
     print("Open chat.html in your browser to start chatting.\n")
-    socketio.run(app, host="0.0.0.0", port=5000, debug=True)
+    # Disabled the auto-reloader because it is randomly triggering when background apps touch Python files
+    socketio.run(app, host="0.0.0.0", port=5000, debug=True, use_reloader=False)

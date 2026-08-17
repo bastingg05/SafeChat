@@ -18,3 +18,4 @@ flask-socketio
 eventlet
 chromadb
 sentence-transformers
+google-transliteration-api

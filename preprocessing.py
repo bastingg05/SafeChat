@@ -9,7 +9,6 @@ import re
 import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
-from indic_transliteration import sanscript
 
 try:
     import jellyfish
@@ -22,7 +21,7 @@ except ImportError:
 BASE_SLURS = [
     "myr", "myre", "thendi", "poori", "thayoli", "punda", "pundi",
     "kundan", "kunna", "kundi", "kazhuveri", "nayinte", "naya",
-    "kazhutha", "naari", "nari", "paranari", "themaradi", "andi", "vaanam",
+    "kazhutha", "naari", "nari", "paranari", "themaradi", "andi", "vaanam", "vanam", "vanaam", "vaname",
     "polayadi", "polayadimwone", "naye", "maramakri", "mayir", "mayire",
     "poor", "koothi", "funda", "funde", "funfde", "punde", "pundee", "pary", "kaziveri", "andikkannan", "moron",
     "tholikettu", "pooran", "poorri", "myren", "myru", "shavame", "kundan", "kundimala", "thendikku",
@@ -34,7 +33,7 @@ SAFE_EXCEPTIONS = {
     "kashuvandi", "cashew", "apple", "pooryum",
     "lab", "wifi", "homework", "project", "exam", "class", "photo",
     "panniyannu", "panniyanu", "paniyanu", "negha", "elsa", "amarnath", "juliyet",
-    "nee", "nalla", "nallavan", "nallavanallee", "nallavanalee", "nalavanale"
+    "nalla", "nallavan", "nallavanallee", "nallavanalee", "nalavanale"
 }
 
 # Precompute TF-IDF vectors for slurs
@@ -68,7 +67,7 @@ def apply_cosine_similarity(text, threshold=0.85):
             processed_words.append(BASE_SLURS[best_idx])
         else:
             # Suffix Stripper Fallback: Strip common Malayalam suffixes and re-evaluate
-            suffixes = ["yod", "yode", "kku", "ude", "yude", "ne", "aye", "iye", "mar", "kal", "k"]
+            suffixes = ["yod", "yode", "kku", "ude", "yude", "ne", "aye", "iye", "mar", "kal", "k", "tharam", "thara"]
             stripped_match = False
             for suf in suffixes:
                 if clean_word.endswith(suf) and len(clean_word) > len(suf) + 2:
@@ -94,11 +93,16 @@ def apply_cosine_similarity(text, threshold=0.85):
 
 
 def preprocess_text(text):
-    # Convert native Malayalam script to English letters (Manglish) using OPTITRANS
-    text = sanscript.transliterate(text, sanscript.MALAYALAM, sanscript.OPTITRANS)
+    # We now rely purely on the multilingual AI model for native Malayalam script!
+    # No transliteration step is needed.
     
     # Convert everything to lowercase immediately to prevent capitalization bypasses
     text = text.lower()
+    
+    # ── Globally squish repeating letters ──
+    # Prevents AI confusion. Any letter repeated 3 or more times is shrunk to 2.
+    # E.g. "enthaaaaaaaaaaa" -> "enthaa", "eeeeeeentha" -> "eentha"
+    text = re.sub(r'(.)\1{2,}', r'\1\1', text)
     
     # Remove special characters inserted to bypass filters (e.g. m@yree -> myree)
     text = re.sub(r'[^a-z0-9\s]', '', text)
@@ -110,12 +114,54 @@ def preprocess_text(text):
     text = re.sub(r'\bchette\b', 'thendi', text)
     text = re.sub(r'\bmaitanti\b', 'mythandi', text)
     text = re.sub(r'\beta\b', 'eda', text)
-    text = re.sub(r'\bnjan\b', 'me', text)
+    
+    # ── Neutralize common Safe Manglish Verbs/Nouns to English so the AI doesn't get confused ──
+    # Verbs
+    text = re.sub(r'\bnilk(?:k)?u?(?:aa|a|um|amo)?\b', 'stand', text)
+    text = re.sub(r'\birik(?:k)?u?(?:aa|a|um|amo)?\b', 'sit', text)
+    text = re.sub(r'\bvar(?:u|a|um|nnu|va|aa|amo+|aamo+)?\b', 'come', text)
+    text = re.sub(r'\bvannu\b', 'came', text)
+    text = re.sub(r'\bpoku(?:va|aa|a|m)?\b', 'go', text)
+    text = re.sub(r'\bparay(?:aam|u|uva|aa)?\b', 'say', text)
+    text = re.sub(r'\bparanju\b', 'said', text)
+    text = re.sub(r'\bkan(?:aam|unnu|uva|aa|ame+)?\b', 'see', text)
     text = re.sub(r'\bkanune+\b', 'seeing', text)
+    text = re.sub(r'\bkand(?:u|a|al)?\b', 'saw', text)
+    text = re.sub(r'\bkelk(?:aam|u|unnu|aa)?\b', 'hear', text)
+    text = re.sub(r'\bchey(?:aam|u|unnu|aa)?\b', 'do', text)
+    text = re.sub(r'\bcheythu\b', 'did', text)
+    
+    # Time words
+    text = re.sub(r'\bnale(?:ya|ye)?\b', 'tomorrow', text)
+    
+    # Nouns
+    text = re.sub(r'\bvaay[ea]+(?:kku)?\b', 'mouth', text)
+    text = re.sub(r'\bvay[ea]+(?:kku)?\b', 'mouth', text)
+    
+    # Question words
+    text = re.sub(r'\benth(?:a|u|aa|ee|in)?\b', 'what', text)
+    text = re.sub(r'\bevide(?:ya|ye)?\b', 'where', text)
+    text = re.sub(r'\beppo(?:l|zh)?\b', 'when', text)
+    text = re.sub(r'\baar(?:a|aa|u)?\b', 'who', text)
+    text = re.sub(r'\bengan(?:e|ee|a)?\b', 'how', text)
+    
+    # Pronouns
+    text = re.sub(r'\b(?:njan|najn)\b', 'me', text)
+    text = re.sub(r'\bnammal(?:ku)?\b', 'we', text)
+    text = re.sub(r'\bavar(?:ku|ude)?\b', 'them', text)
+    
+    # Extra Nouns
+    text = re.sub(r'\bst(?:h)?anam\b', 'position', text)
+    text = re.sub(r'\ba(?:a)+\b', 'that', text)
+    text = re.sub(r'\bch(?:a)+thi\b', 'cheat', text)
+    
+    # Extra Verbs
+    text = re.sub(r'\btharam(?:o)?\b', 'give', text)
+    text = re.sub(r'\bva(?:n)?gich(?:u|a)?\b', 'buy', text)
 
     # ── Sub-word Tokenization (Splitting fused slang) ──
     # Trolls often fuse pronouns with slurs to bypass tokenizers (e.g. "ninteachanoru")
-    prefixes = ['ninte', 'avante', 'avalde', 'oru', 'nee', 'avan', 'aval', 'valiya', 'nalla', 'ee', 'aa', 'eda', 'poda', 'edi']
+    prefixes = ['ninte', 'avante', 'avalde', 'oru', 'nee', 'avan', 'aval', 'valiya', 'ee', 'aa', 'eda', 'poda', 'edi']
     for prefix in prefixes:
         text = re.sub(rf'\b({prefix})([a-z]{{3,}})\b', r'\1 \2', text)
     
@@ -155,7 +201,7 @@ def preprocess_text(text):
     )
     # Prefix articles: oru/aa/ente/ninte/e/i + patti
     text = re.sub(
-        r'(?:oru|aa|ente|ninte|e|i)\s+' + PATTI_FORMS,
+        r'\b(?:oru|aa|ente|ninte|e|i)\b\s+' + PATTI_FORMS,
         'dog', text
     )
 

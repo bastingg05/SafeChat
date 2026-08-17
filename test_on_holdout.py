@@ -47,6 +47,7 @@ print("Model loaded. Running inference... (This will take a minute!)\n")
 
 # Preprocess
 processed_texts = [preprocess_text(row["text"]) for _, row in df.iterrows()]
+
 hf_dataset = Dataset.from_dict({"text": processed_texts})
 
 results = []
