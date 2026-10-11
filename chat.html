@@ -716,6 +716,10 @@
         <div class="chat-contact-name">Malayalam Chat Room</div>
         <div class="chat-status">🟢 AI Moderator Active</div>
       </div>
+      <select id="model-select" onchange="switchModel()" style="background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.2); color: var(--text-primary); border-radius: 8px; padding: 5px 10px; outline: none; margin-left: 10px; cursor: pointer; font-size: 0.8rem; font-family: inherit;">
+        <option value="./finetuned_model" style="color: black;">MuRIL (Fast)</option>
+        <option value="./finetuned_model_mbert" style="color: black;">mBERT (Contextual)</option>
+      </select>
       <button class="header-badge" id="guard-toggle-btn" onclick="toggleGuard()" title="Toggle AI Moderation" style="cursor: pointer; border: none; font-family: inherit; font-size: 0.8rem; font-weight: 600;">🛡️ Guard ON</button>
       <button class="clear-chat-btn" onclick="clearChat()" title="Clear chat visually">🧹 Clear</button>
     </div>
@@ -786,12 +790,52 @@
     }
   }
 
+  async function fetchCurrentModel() {
+    try {
+      const res = await fetch(`${API}/api/current_model`);
+      const data = await res.json();
+      if (data.model) {
+        document.getElementById('model-select').value = data.model;
+      }
+    } catch (err) {
+      console.error("Could not fetch current model", err);
+    }
+  }
+
+  async function switchModel() {
+    const select = document.getElementById('model-select');
+    const newModel = select.value;
+    select.disabled = true;
+    showToast(`Switching model... this may take a moment.`, 'info');
+    try {
+      const res = await fetch(`${API}/api/switch_model`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: newModel })
+      });
+      const data = await res.json();
+      if (data.status === 'ok') {
+        showToast(`Model switched successfully.`, 'success');
+      } else {
+        showToast(`Error switching model: ${data.error}`, 'danger');
+        await fetchCurrentModel();
+      }
+    } catch (err) {
+      console.error("Error switching model", err);
+      showToast(`Error switching model`, 'danger');
+      await fetchCurrentModel();
+    } finally {
+      select.disabled = false;
+    }
+  }
+
   window.addEventListener('DOMContentLoaded', () => {
     if (MY_USERNAME) {
       document.getElementById('name-modal-overlay').style.display = 'none';
     } else {
       document.getElementById('username-input').focus();
     }
+    fetchCurrentModel();
   });
   
   const ME_USERNAME = 'You';

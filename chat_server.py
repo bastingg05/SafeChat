@@ -116,7 +116,9 @@ load_chat_history()
 # ─────────────────────────────────────────────
 # Load model once at startup
 # ─────────────────────────────────────────────
-print("Loading fine-tuned model...")
+from config import ACTIVE_MODEL as MODEL_DIR
+
+print("Loading pre-trained model for chat evaluation...")
 classifier = pipeline("text-classification", model=MODEL_DIR, top_k=None)
 print("Model loaded successfully!")
 
@@ -188,14 +190,12 @@ def classify(text: str, is_audio: bool = False) -> dict:
         }
 
     # 1.3 Preprocess text before semantic search
+    # We now send BOTH text and audio through preprocessing so punctuation is stripped
+    processed_text = preprocess_text(text)
     if is_audio:
-        # Voice input: already in Malayalam script, feed directly to model (no transliteration)
-        processed_text = text.strip()
-        print(f"Voice input (Malayalam script, no transliteration): '{processed_text}'")
+        print(f"Voice input processed: '{text}' -> '{processed_text}'")
     else:
-        # Typed input: Manglish, apply full preprocessing with transliteration
-        processed_text = preprocess_text(text)
-        print(f"Normalized & Transliterated: '{text}' -> '{processed_text}'")
+        print(f"Text input processed: '{text}' -> '{processed_text}'")
 
     # 1.5 Check ChromaDB (Semantic Search Bypass)
     if chroma_collection is not None:
@@ -272,16 +272,15 @@ def classify(text: str, is_audio: bool = False) -> dict:
     
     # ── Keyword Gating (Slur Catch-all) ──
     # If a known slur survives preprocessing but the AI misses it due to bias,
-    # force the offensive score high.
-    if not is_audio:
-        words = ai_input_text.split()
-        is_slur_found = False
-        
-        for slur in BASE_SLURS:
-            pattern = r"\b" + r"\s*".join([re.escape(c) + "+" for c in slur]) + r"\b"
-            if re.search(pattern, ai_input_text):
-                is_slur_found = True
-                break
+    # force the offensive score high. (Applies to BOTH text and audio)
+    words = ai_input_text.split()
+    is_slur_found = False
+    
+    for slur in BASE_SLURS:
+        pattern = r"(?:^|\s|\b)" + r"\s*".join([re.escape(c) + "+" for c in slur]) + r"(?:$|\s|\b)"
+        if re.search(pattern, ai_input_text):
+            is_slur_found = True
+            break
                 
         if is_slur_found:
             if offensive_score < 0.8:
@@ -596,6 +595,28 @@ def transcribe_audio():
 # ─────────────────────────────────────────────
 # Entry point
 # ─────────────────────────────────────────────
+@app.route("/api/current_model", methods=["GET"])
+def current_model():
+    """Return the currently loaded model directory."""
+    return jsonify({"model": MODEL_DIR}), 200
+
+@app.route("/api/switch_model", methods=["POST", "OPTIONS"])
+def switch_model():
+    """Switch the active model dynamically."""
+    data = request.get_json(force=True)
+    new_model = data.get("model", "./finetuned_model")
+    
+    global classifier, MODEL_DIR
+    try:
+        print(f"Switching model to: {new_model}...")
+        classifier = pipeline("text-classification", model=new_model, top_k=None)
+        MODEL_DIR = new_model
+        print("Model switched successfully!")
+        return jsonify({"status": "ok", "message": f"Model switched to {new_model}"}), 200
+    except Exception as e:
+        print(f"Error switching model: {e}")
+        return jsonify({"error": str(e)}), 500
+
 def graceful_shutdown(signum, frame):
     print("\n\n[SafeChat Server] Received shutdown signal (Ctrl+C).")
     print("[SafeChat Server] All datasets (Memory) are already safely flushed to disk.")

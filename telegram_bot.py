@@ -73,22 +73,24 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         logging.error(f"Failed to connect to SafeChat API: {e}")
 
 async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Intercepts voice notes, transcribes them, and checks for offensive content."""
-    if not update.message or not update.message.voice:
+    """Intercepts voice notes and audio, transcribes them, and checks for offensive content."""
+    if not update.message or not (update.message.voice or update.message.audio):
         return
         
     user = update.message.from_user
     username = user.first_name if user else "TelegramUser"
-    logging.info(f"Received voice note from {username}")
+    logging.info(f"Received audio/voice note from {username}")
 
     try:
-        # Download the voice file from Telegram
-        file = await update.message.voice.get_file()
+        # Download the voice/audio file from Telegram
+        audio_obj = update.message.voice or update.message.audio
+        file = await audio_obj.get_file()
         audio_bytes = await file.download_as_bytearray()
         
         # Send to SafeChat API for Transcription
         transcribe_url = "http://127.0.0.1:5000/api/transcribe"
-        files = {'audio': ('voice.ogg', bytes(audio_bytes), 'audio/ogg')}
+        mime_type = audio_obj.mime_type if hasattr(audio_obj, 'mime_type') and audio_obj.mime_type else 'audio/ogg'
+        files = {'audio': ('audio_file', bytes(audio_bytes), mime_type)}
         
         response = requests.post(transcribe_url, files=files)
         
@@ -150,8 +152,8 @@ if __name__ == '__main__':
     # Listen for all text messages
     app.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND), handle_message))
     
-    # Listen for voice notes
-    app.add_handler(MessageHandler(filters.VOICE, handle_voice))
+    # Listen for voice notes and audio
+    app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, handle_voice))
     
     print("Bot is listening! Press Ctrl+C to stop.")
     app.run_polling()

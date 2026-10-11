@@ -85,3 +85,11 @@ def gen_offensive(n):
 
 def generate_synthetic_data(safe_n=5000, off_n=5000):
     return pd.DataFrame(gen_safe(safe_n) + gen_offensive(off_n))
+
+if __name__ == "__main__":
+    print("Generating 10,000 synthetic sentences...")
+    df = generate_synthetic_data(5000, 5000)
+    import os
+    os.makedirs("datasets", exist_ok=True)
+    df.to_csv("datasets/train_synthetic.csv", sep='\t', index=False, header=False)
+    print("Saved to datasets/train_synthetic.csv!")

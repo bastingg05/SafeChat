@@ -1,6 +1,9 @@
 # Model weights (too large for git — use Git LFS or share separately)
 finetuned_model/
 finetuned_model_backup/
+finetuned_model_mbert/
+domain_adapted_model/
+few_shot_model/
 vegam-model/
 
 # Large dataset files

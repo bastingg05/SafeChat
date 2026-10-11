@@ -19,12 +19,13 @@ except ImportError:
 # Slur vocabulary for cosine similarity matching
 # ─────────────────────────────────────────────
 BASE_SLURS = [
-    "myr", "myre", "thendi", "poori", "thayoli", "punda", "pundi",
-    "kundan", "kunna", "kundi", "kazhuveri", "nayinte", "naya",
+    "myr", "myre", "myree", "thendi", "poori", "thayoli", "punda", "pundi",
+    "kundan", "kunna", "kundi", "kazhuveri", "nayinte", "naya", "mythandi",
     "kazhutha", "naari", "nari", "paranari", "themaradi", "andi", "vaanam", "vanam", "vanaam", "vaname",
     "polayadi", "polayadimwone", "naye", "maramakri", "mayir", "mayire",
     "poor", "koothi", "funda", "funde", "funfde", "punde", "pundee", "pary", "kaziveri", "andikkannan", "moron",
     "tholikettu", "pooran", "poorri", "myren", "myru", "shavame", "kundan", "kundimala", "thendikku",
+    "pari", "pati", "pooriyum", "pooo",
     "തെണ്ടി", "മൈര്", "പൂറി", "തായോളി", "കുണ്ടൻ", "പന്നി",
     "നാറി", "വെടി", "കഴുവേറി", "തെമ്മാടി", "പട്ടി", "കഴുത", "വാണം"
 ]
@@ -50,6 +51,22 @@ if jellyfish:
 else:
     SLUR_SOUNDEXES = set()
 
+MANGLISH_TO_MALAYALAM = {
+    "myr": "മൈര്", "myre": "മൈര്", "myree": "മൈര്", "mayir": "മൈര്", "mayire": "മൈര്", "myren": "മൈര്", "myru": "മൈര്",
+    "thendi": "തെണ്ടി", "thendikku": "തെണ്ടി", "mythandi": "തെണ്ടി",
+    "poori": "പൂറി", "poor": "പൂറി", "pooran": "പൂറി", "poorri": "പൂറി", "pari": "പൂറി", "pooriyum": "പൂറി", "pooo": "പൂറി",
+    "thayoli": "തായോളി", "tholikettu": "തായോളി",
+    "punda": "പൂറി", "pundi": "പൂറി", "funda": "പൂറി", "funde": "പൂറി",
+    "kundan": "കുണ്ടൻ", "kunna": "കുണ്ടൻ", "kundi": "കുണ്ടൻ", "kundimala": "കുണ്ടൻ", "andi": "കുണ്ടൻ", "andikkannan": "കുണ്ടൻ",
+    "kazhuveri": "കഴുവേറി", "kaziveri": "കഴുവേറി",
+    "naya": "പട്ടി", "nayinte": "പട്ടി", "naye": "പട്ടി", "pati": "പട്ടി",
+    "kazhutha": "കഴുത",
+    "naari": "നാറി", "nari": "നാറി", "paranari": "നാറി",
+    "vaanam": "വാണം", "vanam": "വാണം", "vanaam": "വാണം", "vaname": "വാണം",
+    "polayadi": "തെമ്മാടി", "polayadimwone": "തെമ്മാടി", "themaradi": "തെമ്മാടി",
+    "vedi": "വെടി", "shavame": "ശവം"
+}
+
 def apply_cosine_similarity(text, threshold=0.85):
     words = text.split()
     processed_words = []
@@ -63,32 +80,32 @@ def apply_cosine_similarity(text, threshold=0.85):
         similarities = cosine_similarity(word_vector, _base_vectors)[0]
         best_idx = np.argmax(similarities)
         best_score = similarities[best_idx]
+        
+        matched_slur = None
         if best_score >= threshold:
-            processed_words.append(BASE_SLURS[best_idx])
+            matched_slur = BASE_SLURS[best_idx]
         else:
-            # Suffix Stripper Fallback: Strip common Malayalam suffixes and re-evaluate
+            # Suffix Stripper Fallback
             suffixes = ["yod", "yode", "kku", "ude", "yude", "ne", "aye", "iye", "mar", "kal", "k", "tharam", "thara"]
-            stripped_match = False
             for suf in suffixes:
                 if clean_word.endswith(suf) and len(clean_word) > len(suf) + 2:
                     root = clean_word[:-len(suf)]
-                    # Check exact match first
                     if root in BASE_SLURS:
-                        processed_words.append(root)
-                        stripped_match = True
+                        matched_slur = root
                         break
-                    # If not exact, check cosine of the root
                     root_vec = _vectorizer.transform([root])
                     root_sims = cosine_similarity(root_vec, _base_vectors)[0]
                     root_best_idx = np.argmax(root_sims)
                     if root_sims[root_best_idx] >= threshold:
-                        processed_words.append(BASE_SLURS[root_best_idx])
-                        stripped_match = True
+                        matched_slur = BASE_SLURS[root_best_idx]
                         break
-            # Phonetic Fallback removed because English Soundex causes massive false positives in Manglish
-            # (e.g., 'parayamo' and 'pooran' both evaluate to P650)
-            if not stripped_match:
-                processed_words.append(word)
+
+        if matched_slur:
+            # INSTANT TRANSLATION: If we caught a Manglish slur, translate it to native Malayalam instantly!
+            processed_words.append(MANGLISH_TO_MALAYALAM.get(matched_slur, matched_slur))
+        else:
+            processed_words.append(word)
+            
     return " ".join(processed_words)
 
 
@@ -105,7 +122,8 @@ def preprocess_text(text):
     text = re.sub(r'(.)\1{2,}', r'\1\1', text)
     
     # Remove special characters inserted to bypass filters (e.g. m@yree -> myree)
-    text = re.sub(r'[^a-z0-9\s]', '', text)
+    # CRITICAL FIX: Include \u0D00-\u0D7F to preserve native Malayalam characters!
+    text = re.sub(r'[^a-z0-9\s\u0D00-\u0D7F]', '', text)
     
     # ── Explicit Disambiguation Rules ──
     text = re.sub(r'\bchettan\b', 'brother', text)
@@ -326,4 +344,13 @@ def preprocess_text(text):
 
     # ── Cosine similarity catch-all ──
     text = apply_cosine_similarity(text)
+    
+    # ── Transliteration to Native Malayalam Script ──
+    # try:
+    #     from indic_transliteration import sanscript
+    #     from indic_transliteration.sanscript import transliterate
+    #     text = transliterate(text, sanscript.ITRANS, sanscript.MALAYALAM)
+    # except ImportError:
+    #     pass
+
     return text

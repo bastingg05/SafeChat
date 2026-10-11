@@ -18,6 +18,7 @@ FULL_CSV = "datasets/mal_full_offensive_train.csv"
 TRAIN_CSV = "datasets/train_only.csv"
 HOLDOUT_CSV = "datasets/test_holdout.csv"
 
+# %%
 print("="*50)
 print("CREATING HONEST HOLDOUT SPLIT")
 print("="*50)
@@ -63,11 +64,13 @@ df = df.dropna(subset=['mapped_label'])
 print(f"Total cleaned rows: {len(df)}")
 print(f"Label distribution:\n{df['mapped_label'].value_counts()}\n")
 
+# %%
 # Filter out classes with fewer than 2 instances to prevent stratification errors
 class_counts = df['mapped_label'].value_counts()
 valid_classes = class_counts[class_counts >= 2].index
 df = df[df['mapped_label'].isin(valid_classes)]
 
+# %%
 # Stratified split: 80% train, 20% holdout
 # Using a DIFFERENT seed from train_model.py (which uses seed=42) to ensure NO overlap
 df_train, df_holdout = train_test_split(
@@ -81,6 +84,7 @@ print(f"Training set size : {len(df_train)} rows (80%)")
 print(f"Holdout set size  : {len(df_holdout)} rows (20%)")
 print(f"\nHoldout label distribution:\n{df_holdout['mapped_label'].value_counts()}\n")
 
+# %%
 # Save the splits
 df_train[['text', 'label', 'extra']].to_csv(TRAIN_CSV, sep='\t', header=False, index=False)
 df_holdout[['text', 'mapped_label']].to_csv(HOLDOUT_CSV, sep='\t', header=False, index=False)
