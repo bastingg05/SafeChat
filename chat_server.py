@@ -14,8 +14,11 @@ import uuid
 from datetime import datetime
 
 os.environ['KMP_DUPLICATE_LIB_OK'] = 'True'
+os.environ['USE_TF'] = '0'
+os.environ['USE_TORCH'] = '1'
+os.environ['TF_ENABLE_ONEDNN_OPTS'] = '0'
 import pandas as pd
-from flask import Flask, request, jsonify, make_response, send_file
+from flask import Flask, request, jsonify, make_response, send_file, send_from_directory
 from preprocessing import preprocess_text, BASE_SLURS
 from flask_socketio import SocketIO
 from transformers import pipeline
@@ -30,10 +33,11 @@ import subprocess
 import json
 import tempfile
 
-# Ensure winget's actual ffmpeg binary folder is in PATH
-ffmpeg_bin = r"C:\Users\basti\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-8.1.2-full_build\bin"
-if ffmpeg_bin not in os.environ.get("PATH", ""):
-    os.environ["PATH"] += os.pathsep + ffmpeg_bin
+import config
+
+# Make sure ffmpeg (needed for voice notes and video stickers) is on PATH
+if config.FFMPEG_BIN and config.FFMPEG_BIN not in os.environ.get("PATH", ""):
+    os.environ["PATH"] += os.pathsep + config.FFMPEG_BIN
 
 # ─────────────────────────────────────────────
 # App setup
@@ -41,53 +45,64 @@ if ffmpeg_bin not in os.environ.get("PATH", ""):
 # ─────────────────────────────────────────────
 app = Flask(__name__)
 app.config['JSON_AS_ASCII'] = False
-socketio = SocketIO(app, cors_allowed_origins="*")
+socketio = SocketIO(app, cors_allowed_origins=config.ALLOWED_ORIGINS)
 
-# Manual CORS handler — needed because file:// sends Origin: null
-# which Flask-CORS doesn't handle properly with wildcards
+# Manual CORS handler — only the origins listed in config.ALLOWED_ORIGINS may call the API.
+# ("null" is what a browser sends when chat.html is opened directly as a file.)
+def _set_cors(response):
+    origin = request.headers.get("Origin")
+    if origin in config.ALLOWED_ORIGINS:
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Vary"] = "Origin"
+        response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+        response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
+    return response
+
 @app.after_request
 def add_cors_headers(response):
-    response.headers["Access-Control-Allow-Origin"] = "*"
-    response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
-    response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
-    return response
+    return _set_cors(response)
 
 @app.before_request
 def handle_options():
     if request.method == "OPTIONS":
-        resp = make_response("", 200)
-        resp.headers["Access-Control-Allow-Origin"] = "*"
-        resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
-        resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
-        return resp
+        return _set_cors(make_response("", 200))
 
 DATASET_PATH = os.path.join(os.path.dirname(__file__), "datasets", "mal_full_offensive_train.csv")
 FEEDBACK_LOG  = os.path.join(os.path.dirname(__file__), "datasets", "feedback_log.csv")
 # Dynamically protect the names of logged-in users from AI bias
 ACTIVE_USERNAMES = set()
-MODEL_DIR     = os.path.join(os.path.dirname(__file__), "finetuned_model")
 
-# Also let's keep a history of real user messages for potential later analysis
-# (Ensure we never store PII. Just anonymous text + labels)
-USER_CHAT_DATASET = os.path.join(os.path.dirname(__file__), "datasets", "user_chat_dataset.csv")
+# Labels people may assign through feedback. Old raw-dataset names are mapped to model labels.
+VALID_LABELS = {"Not_offensive", "Not_in_intended_language", "Off_target_group", "Profanity", "Off_target_ind"}
+LEGACY_LABELS = {
+    "Offensive_Untargetede": "Profanity",
+    "Offensive_Targeted_Insult_Group": "Off_target_group",
+    "Offensive_Targeted_Insult_Individual": "Off_target_ind",
+    "not-malayalam": "Not_in_intended_language",
+}
 
-# Load existing chat texts to prevent duplication
-saved_chat_texts = set()
-if os.path.exists(USER_CHAT_DATASET):
-    with open(USER_CHAT_DATASET, "r", encoding="utf-8") as f:
-        reader = csv.reader(f, delimiter="\t")
-        for row in reader:
-            if row:
-                saved_chat_texts.add(row[0])
+def normalize_label(label: str) -> str:
+    label = LEGACY_LABELS.get(label, label)
+    return label if label in VALID_LABELS else "Profanity"
 
-# Load User Overrides (Whitelist) from the training dataset
+csv.field_size_limit(sys.maxsize)
+# Chat messages are no longer written to datasets/user_chat_dataset.csv: their only label was the
+# model's own prediction, which is useless (and misleading) as training or test data.
+
+# User overrides (human-confirmed labels). They live only in feedback_log.csv, never in
+# mal_full_offensive_train.csv, so create_holdout.py cannot put them into the test split.
+# Older overrides that were appended to the training CSV are still read once for continuity.
 USER_OVERRIDES = {}
 if os.path.exists(DATASET_PATH):
     with open(DATASET_PATH, "r", encoding="utf-8") as f:
-        reader = csv.reader(f, delimiter="\t")
-        for row in reader:
+        for row in csv.reader(f, delimiter="\t"):
             if len(row) >= 3 and row[2] in ("user_classify", "feedback"):
-                USER_OVERRIDES[row[0].strip().lower()] = row[1]
+                USER_OVERRIDES[row[0].strip().lower()] = normalize_label(row[1])
+if os.path.exists(FEEDBACK_LOG):
+    with open(FEEDBACK_LOG, "r", encoding="utf-8") as f:
+        for row in csv.reader(f):
+            if len(row) >= 4 and row[2].strip():
+                USER_OVERRIDES[row[2].strip().lower()] = normalize_label(row[3])
 
 # In-memory message store  {id: message_dict}
 messages: dict = {}
@@ -211,19 +226,24 @@ def classify(text: str, is_audio: bool = False) -> dict:
             
             if distances and distances[0] < 0.05:
                 best_label = metadatas[0].get('label', 'Not_offensive')
-                print(f"Bypassing AI -> ChromaDB Semantic Search hit! Distance: {distances[0]:.3f}, Label: {best_label}")
+                is_offensive = best_label not in SAFE_LABELS
                 
-                is_offensive = best_label != "Not_offensive"
-                meta = LABEL_META.get(best_label, {"display": best_label, "severity": "high" if is_offensive else "safe"})
-                return {
-                    "label": best_label,
-                    "label_display": meta["display"],
-                    "offensive_score": 1.0 if is_offensive else 0.0,
-                    "safe_score": 0.0 if is_offensive else 1.0,
-                    "is_offensive": is_offensive,
-                    "bucket": meta["severity"],
-                    "all_scores": {best_label: 1.0}
-                }
+                if is_offensive:
+                    # OFFENSIVE ChromaDB Hit: Fast bypass as before
+                    print(f"Bypassing AI -> ChromaDB Semantic Search offensive hit! Distance: {distances[0]:.3f}, Label: {best_label}")
+                    meta = LABEL_META.get(best_label, {"display": best_label, "severity": "high"})
+                    return {
+                        "label": best_label,
+                        "label_display": meta["display"],
+                        "offensive_score": 1.0,
+                        "safe_score": 0.0,
+                        "is_offensive": True,
+                        "bucket": meta["severity"],
+                        "all_scores": {best_label: 1.0}
+                    }
+                else:
+                    # SAFE ChromaDB Hit: DO NOT bypass! Pass through to Transformer model for verification
+                    print(f"ChromaDB returned safe match (Distance: {distances[0]:.3f}) -> Forwarding to Transformer AI to verify...")
         except Exception as e:
             print(f"ChromaDB Query Error: {e}")
 
@@ -249,6 +269,7 @@ def classify(text: str, is_audio: bool = False) -> dict:
     # Food Context Gating: protect 'poori' when talking about food
     FOOD_WORDS = [
         "kadala", "curry", "kizhangu", "masala", "bhakshanam", "food", 
+        "michar", "mixture", "mixer",
         "kazhich", "kazich", "kazik", "kazhikan", "chappathi", "dosa", 
         "idli", "vada", "uchak", "ravile", "rathri", "breakfast", "lunch", "dinner", "tinnu", "thinnu"
     ]
@@ -270,30 +291,44 @@ def classify(text: str, is_audio: bool = False) -> dict:
     safe_score      = sum(r["score"] for r in results if r["label"] in SAFE_LABELS)
     offensive_score = 1.0 - safe_score
     
+    # ── Context Insult Catch ──
+    # If preprocessing detected a context-aware insult/dismissal (e.g. "da patti", "da vazhe", "ninak vila undo")
+    # it replaces the word with an explicit insult token. Detect this immediately.
+    CONTEXT_INSULT_PATTERNS = [
+        r'\bdog_slur\b',
+        r'\bhostile_dismissal\b',
+        r'\byou_are_worthless_insult\b',
+        r'\bdismissal_worthless_insult\b'
+    ]
+    is_context_insult = any(re.search(pat, processed_text) for pat in CONTEXT_INSULT_PATTERNS)
+    
     # ── Keyword Gating (Slur Catch-all) ──
     # If a known slur survives preprocessing but the AI misses it due to bias,
     # force the offensive score high. (Applies to BOTH text and audio)
     words = ai_input_text.split()
-    is_slur_found = False
+    is_slur_found = is_context_insult
+    gated_label = "Off_target_ind" if is_context_insult else "Profanity"
     
-    for slur in BASE_SLURS:
-        pattern = r"(?:^|\s|\b)" + r"\s*".join([re.escape(c) + "+" for c in slur]) + r"(?:$|\s|\b)"
-        if re.search(pattern, ai_input_text):
-            is_slur_found = True
-            break
+    if not is_slur_found:
+        for slur in BASE_SLURS:
+            pattern = r"(?:^|\s|\b)" + r"\s*".join([re.escape(c) + "+" for c in slur]) + r"(?:$|\s|\b)"
+            if re.search(pattern, ai_input_text):
+                is_slur_found = True
+                gated_label = "Profanity"
+                break
                 
-        if is_slur_found:
-            if offensive_score < 0.8:
-                print(f"Keyword Gating triggered! Forced Profanity for text containing slur: {processed_text}")
-                offensive_score = 0.99
-                safe_score = 0.01
-                results = [{"label": "Profanity", "score": 0.99}, {"label": "Not_offensive", "score": 0.01}]
+    if is_slur_found:
+        if offensive_score < 0.8:
+            print(f"Keyword/Context Gating triggered! Forced {gated_label} for text containing slur/insult: {processed_text}")
+            offensive_score = 0.99
+            safe_score = 0.01
+            results = [{"label": gated_label, "score": 0.99}, {"label": "Not_offensive", "score": 0.01}]
 
-    is_offensive = offensive_score > 0.8  # Increased threshold to 80% to maximize precision and reduce false positives
+    is_offensive = offensive_score > config.OFFENSIVE_THRESHOLD  # 0.8 by default: favours precision, fewer false alarms
 
-    # If keyword gating fired, force the top label to Profanity
-    if offensive_score == 0.99:
-        top = {"label": "Profanity", "score": 0.99}
+    # If keyword gating fired, force the top label
+    if offensive_score == 0.99 and is_slur_found:
+        top = {"label": gated_label, "score": 0.99}
     else:
         top = max(results, key=lambda r: r["score"])
         
@@ -321,8 +356,43 @@ def classify(text: str, is_audio: bool = False) -> dict:
 
 
 # ─────────────────────────────────────────────
+# Meme / sticker moderation
+# ─────────────────────────────────────────────
+from image_moderation import ImageModerator
+
+image_moderator = ImageModerator(text_classify=classify, preprocess=preprocess_text)
+UPLOAD_DIR = os.path.join(os.path.dirname(__file__), "uploads", "images")
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+IMAGE_FEEDBACK = os.path.join(os.path.dirname(__file__), "datasets", "image_feedback.csv")
+ALLOWED_IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".webm", ".mp4", ".bmp"}
+MAX_IMAGE_BYTES = 15 * 1024 * 1024
+
+
+def record_image_feedback(msg, label, source):
+    """Reported image -> hash blocklist (blocks resends at once) + a CSV row for retraining."""
+    path = os.path.join(UPLOAD_DIR, msg["image_file"])
+    if os.path.exists(path):
+        try:
+            image_moderator.report(path, label, note=source)
+        except Exception as e:
+            print(f"Could not add image to blocklist: {e}")
+    new_file = not os.path.exists(IMAGE_FEEDBACK)
+    with open(IMAGE_FEEDBACK, "a", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        if new_file:
+            writer.writerow(["timestamp", "image_file", "label", "ocr_text", "model_label", "offensive_score", "source"])
+        writer.writerow([datetime.now().isoformat(), msg["image_file"], label, msg.get("ocr_text", ""),
+                         msg.get("label", ""), msg.get("offensive_score", ""), source])
+
+
+# ─────────────────────────────────────────────
 # Routes
 # ─────────────────────────────────────────────
+
+@app.route("/favicon.ico")
+def favicon():
+    return ("", 204)
+
 
 @app.route("/")
 def index():
@@ -360,13 +430,6 @@ def send_message():
             "transliterated": text
         }
     
-    # Save user chat without duplication
-    if text not in saved_chat_texts:
-        with open(USER_CHAT_DATASET, "a", newline="", encoding="utf-8") as f:
-            writer = csv.writer(f, delimiter="\t")
-            writer.writerow([text, result["label"], "user_chat"])
-        saved_chat_texts.add(text)
-
     msg = {
         "id":         str(uuid.uuid4()),
         "text":       text,
@@ -391,6 +454,75 @@ def send_message():
     return jsonify(msg), 200
 
 
+@app.route("/uploads/images/<path:name>")
+def uploaded_image(name):
+    return send_from_directory(UPLOAD_DIR, name)
+
+
+@app.route("/api/send_image", methods=["POST"])
+def send_image():
+    """
+    Multipart form:
+      image     — the file (photo, GIF, .webp sticker, .webm video sticker)
+      username, client_id, guard_on ("true"/"false"), kind ("meme" | "sticker")
+    Returns the message object: the usual classification fields + ocr_text, decided_by, image_url.
+    """
+    if "image" not in request.files:
+        return jsonify({"error": "No image provided"}), 400
+    file = request.files["image"]
+    ext = os.path.splitext(file.filename or "")[1].lower() or ".jpg"
+    if ext not in ALLOWED_IMAGE_EXT:
+        return jsonify({"error": f"Unsupported file type {ext}"}), 400
+    data = file.read()
+    if len(data) > MAX_IMAGE_BYTES:
+        return jsonify({"error": "Image too large (max 15 MB)"}), 400
+
+    username  = request.form.get("username", "Guest").strip()
+    client_id = request.form.get("client_id", "unknown")
+    guard_on  = request.form.get("guard_on", "true").lower() != "false"
+    kind      = request.form.get("kind", "meme")
+
+    mid = str(uuid.uuid4())
+    image_file = f"{mid}{ext}"
+    path = os.path.join(UPLOAD_DIR, image_file)
+    with open(path, "wb") as f:
+        f.write(data)
+
+    if guard_on:
+        try:
+            result = image_moderator.classify_image(path)
+        except Exception as e:
+            print(f"Image moderation error: {e}")
+            return jsonify({"error": "Could not process image"}), 500
+    else:
+        result = {"label": "Not_offensive", "label_display": "Safe", "offensive_score": 0.0,
+                  "safe_score": 1.0, "is_offensive": False, "bucket": "safe",
+                  "decided_by": "", "ocr_text": "", "all_scores": {}}
+    print(f"Image from {username}: {result['label']} ({result['offensive_score']}) by {result.get('decided_by') or '-'}; OCR ({result.get('ocr_engine', '-')}): {result.get('ocr_text', '')!r}")
+
+    msg = {
+        "id":         mid,
+        "text":       result.get("ocr_text", ""),
+        "client_id":  client_id,
+        "username":   username,
+        "timestamp":  datetime.now().strftime("%H:%M"),
+        "date":       datetime.now().isoformat(),
+        "revealed":   False,
+        "reported":   False,
+        "is_audio":   False,
+        "is_image":   True,
+        "image_kind": kind,
+        "image_file": image_file,
+        "image_url":  f"/uploads/images/{image_file}",
+        **result,
+    }
+    messages[mid] = msg
+    message_order.append(mid)
+    save_chat_history()
+    socketio.emit("new_message", msg)
+    return jsonify(msg), 200
+
+
 @app.route("/api/messages", methods=["GET"])
 def get_messages():
     """Return all messages in chronological order."""
@@ -401,13 +533,13 @@ def get_messages():
 def feedback():
     """
     Mark a message as confirmed hate speech.
-    Appends it to the training dataset CSV so future retraining benefits.
+    Logs it to feedback_log.csv; create_holdout.py adds those rows to the TRAINING split only.
 
     Body JSON:  { "message_id": "...", "correct_label": "Profanity" }
     """
     data       = request.get_json(force=True)
     mid        = data.get("message_id")
-    user_label = data.get("correct_label", "Offensive_Untargetede")
+    user_label = normalize_label(data.get("correct_label", "Profanity"))
 
     if mid not in messages:
         return jsonify({"error": "message not found"}), 404
@@ -415,14 +547,15 @@ def feedback():
     msg = messages[mid]
     msg["reported"] = True
 
+    # Images: blocklist + image feedback file (the text training CSV is for text only)
+    if msg.get("is_image"):
+        record_image_feedback(msg, user_label, "feedback")
+        save_chat_history()
+        return jsonify({"status": "ok", "message": "Image reported and blocked for future sends"}), 200
+
     text = msg["text"]
 
-    # 1. Append to the main training CSV
-    with open(DATASET_PATH, "a", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f, delimiter="\t")
-        writer.writerow([text, user_label, "feedback"])
-        
-    # Instant Cache Update
+    # 1. Instant cache update (the training CSV is not touched: see create_holdout.py)
     USER_OVERRIDES[text.strip().lower()] = user_label
 
     # 2. Append to a separate feedback log for auditing
@@ -459,7 +592,7 @@ def feedback():
 def classify_message():
     """
     User-classify a message as 'hate_speech' or 'not_hate_speech'.
-    This labels the message and appends it to the training CSV + feedback log.
+    This labels the message and appends it to the feedback log (training split only).
 
     Body JSON:  { "message_id": "...", "classification": "hate_speech" | "not_hate_speech" }
     """
@@ -477,14 +610,26 @@ def classify_message():
     msg["user_classification"] = classification
 
     # Map to training label
-    train_label = "Offensive_Untargetede" if classification == "hate_speech" else "Not_offensive"
+    train_label = "Profanity" if classification == "hate_speech" else "Not_offensive"
 
-    # 1. Append to the main training CSV
-    with open(DATASET_PATH, "a", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f, delimiter="\t")
-        writer.writerow([msg["text"], train_label, "user_classify"])
-        
-    # Instant Cache Update
+    if msg.get("is_image"):
+        if train_label != "Not_offensive":
+            record_image_feedback(msg, train_label, "user_classify")
+        else:  # a safe verdict is only logged; it never goes on the blocklist
+            msg_copy = dict(msg)
+            new_file = not os.path.exists(IMAGE_FEEDBACK)
+            with open(IMAGE_FEEDBACK, "a", newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                if new_file:
+                    writer.writerow(["timestamp", "image_file", "label", "ocr_text", "model_label", "offensive_score", "source"])
+                writer.writerow([datetime.now().isoformat(), msg_copy["image_file"], train_label,
+                                 msg_copy.get("ocr_text", ""), msg_copy.get("label", ""),
+                                 msg_copy.get("offensive_score", ""), "user_classify"])
+        save_chat_history()
+        return jsonify({"status": "ok", "classification": classification,
+                        "message": f"Image classified as {classification}"}), 200
+
+    # 1. Instant cache update (the training CSV is not touched: see create_holdout.py)
     USER_OVERRIDES[msg["text"].strip().lower()] = train_label
 
     # 2. Append to separate feedback log for auditing
@@ -549,6 +694,8 @@ def stats():
         "reported":            reported,
         "classified_hate":     classified_hate,
         "classified_not_hate": classified_not_hate,
+        "images":              sum(1 for m in messages.values() if m.get("is_image")),
+        "images_offensive":    sum(1 for m in messages.values() if m.get("is_image") and m.get("is_offensive")),
     }), 200
 
 
@@ -604,8 +751,11 @@ def current_model():
 def switch_model():
     """Switch the active model dynamically."""
     data = request.get_json(force=True)
-    new_model = data.get("model", "./finetuned_model")
-    
+    new_model = data.get("model", "")
+    # Only folders listed in config.AVAILABLE_MODELS may be loaded
+    if new_model not in config.AVAILABLE_MODELS:
+        return jsonify({"error": f"Unknown model. Choose one of: {list(config.AVAILABLE_MODELS)}"}), 400
+
     global classifier, MODEL_DIR
     try:
         print(f"Switching model to: {new_model}...")
@@ -618,24 +768,13 @@ def switch_model():
         return jsonify({"error": str(e)}), 500
 
 def graceful_shutdown(signum, frame):
-    print("\n\n[SafeChat Server] Received shutdown signal (Ctrl+C).")
-    print("[SafeChat Server] All datasets (Memory) are already safely flushed to disk.")
-    
-    try:
-        ans = input("\nDo you want to export/update the AI Brain with the latest memory before closing? (y/n): ")
-        if ans.lower().strip() == 'y':
-            print("[SafeChat Server] Starting Brain Export. DO NOT close this window!")
-            subprocess.run(["python", "update_brain.py"])
-        else:
-            print("Skipping Brain Export. Exiting immediately.")
-    except Exception:
-        print("\nExiting.")
-        
+    print("\n[SafeChat Server] Clean shutdown requested. Exiting...")
     sys.exit(0)
 
 if __name__ == "__main__":
     signal.signal(signal.SIGINT, graceful_shutdown)
-    print(f"\n[{datetime.now().strftime('%H:%M:%S')}] Booting chat server with WebSockets at http://127.0.0.1:5000")
+    print(f"\n[{datetime.now().strftime('%H:%M:%S')}] Booting chat server with WebSockets at http://{config.HOST}:{config.PORT}")
     print("Open chat.html in your browser to start chatting.\n")
-    # Disabled the auto-reloader because it is randomly triggering when background apps touch Python files
-    socketio.run(app, host="0.0.0.0", port=5000, debug=True, use_reloader=False)
+    # Auto-reloader stays off: it restarts randomly when background apps touch Python files.
+    # Debug stays off unless config.DEBUG is True: the debugger lets anyone who reaches the port run code.
+    socketio.run(app, host=config.HOST, port=config.PORT, debug=config.DEBUG, use_reloader=False)

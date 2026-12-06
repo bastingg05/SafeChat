@@ -12,6 +12,8 @@ python-telegram-bot==22.8
 python-dotenv==1.2.1
 torch>=2.0.0
 faster-whisper==1.2.1
+datasets      # Hugging Face datasets (training + evaluation scripts)
+accelerate    # required by transformers' Trainer
 
 jellyfish
 flask-socketio
@@ -21,3 +23,11 @@ sentence-transformers
 google-transliteration-api
 setfit
 deep-translator
+
+# Meme / sticker moderation
+pytesseract
+imagehash
+opencv-python
+Pillow
+joblib
+jiwer

@@ -9,32 +9,50 @@ from torch import nn
 
 # %%
 print("Loading datasets...")
-# 1. Load the main cleaned dataset
-df_raw = pd.read_csv('datasets/train_clean.csv', sep='\t', header=None, names=['text', 'label', 'extra'], on_bad_lines='skip')
+# 1. Load the TRAINING split only (made by create_holdout.py).
+#    Never load mal_full_offensive_train.csv here: it contains the holdout test rows,
+#    and training on them makes every holdout score meaningless.
+if not os.path.exists('datasets/train_only.csv'):
+    raise SystemExit("datasets/train_only.csv not found - run create_holdout.py first.")
+df_raw = pd.read_csv('datasets/train_only.csv', sep='\t', header=None, names=['text', 'label', 'extra'], on_bad_lines='skip')
 
-# 2. Add the mal_full_offensive_train.csv to broaden the model's vocabulary
-if os.path.exists('datasets/mal_full_offensive_train.csv'):
-    print("Loading mal_full_offensive_train data...")
-    df_mal_full = pd.read_csv('datasets/mal_full_offensive_train.csv', sep='\t', header=None, names=['text', 'label', 'extra'], on_bad_lines='skip')
-    df_raw = pd.concat([df_raw, df_mal_full], ignore_index=True)
+# Holdout texts: any extra data below is filtered against these so nothing leaks in.
+HOLDOUT_TEXTS = set()
+if os.path.exists('datasets/test_holdout.csv'):
+    _ho = pd.read_csv('datasets/test_holdout.csv', sep='\t', header=None, names=['text', 'label'], on_bad_lines='skip')
+    HOLDOUT_TEXTS = set(_ho['text'].astype(str).str.strip())
+    print(f"Holdout guard active: {len(HOLDOUT_TEXTS)} test sentences will be kept out of training.")
+# The real DravidianCodeMix test set (used by test_on_unseen.py) must never be trained on either.
+_DCM_TEST = 'data_exploration/DravidianCodeMix-2020/DravidianCodeMix/mal_full_offensive_test.csv'
+if os.path.exists(_DCM_TEST):
+    HOLDOUT_TEXTS |= set(pd.read_csv(_DCM_TEST, sep='\t', header=None, on_bad_lines='skip')[0].astype(str).str.strip())
+
+def drop_holdout(df):
+    before = len(df)
+    df = df[~df['text'].astype(str).str.strip().isin(HOLDOUT_TEXTS)]
+    if before - len(df):
+        print(f"  removed {before - len(df)} rows that are in the holdout set")
+    return df
+
+# 2. (removed) mal_full_offensive_train.csv — its training part is already inside train_only.csv.
 
 # 3. Load synthetic & translated data if it exists
 if os.path.exists('datasets/train_translated.csv'):
     print("Loading Machine Translated augmented data...")
     df_translated = pd.read_csv('datasets/train_translated.csv', sep='\t', header=None, names=['text', 'label', 'extra'], on_bad_lines='skip')
-    df_raw = pd.concat([df_raw, df_translated], ignore_index=True)
+    df_raw = pd.concat([df_raw, drop_holdout(df_translated)], ignore_index=True)
 
 if os.path.exists('datasets/train_synthetic.csv'):
     print("Loading Synthetic augmented data...")
     df_synthetic = pd.read_csv('datasets/train_synthetic.csv', sep='\t', header=None, names=['text', 'label', 'extra'], on_bad_lines='skip')
-    df_raw = pd.concat([df_raw, df_synthetic], ignore_index=True)
+    df_raw = pd.concat([df_raw, drop_holdout(df_synthetic)], ignore_index=True)
 
 # 4. Load human verified labels (High priority)
 print("Loading human verified data...")
 if os.path.exists("human_verified_labels.json"):
     with open("human_verified_labels.json", "r", encoding="utf-8") as f:
         human_data = json.load(f)
-    df_human = pd.DataFrame(list(human_data.items()), columns=["text", "label"])
+    df_human = drop_holdout(pd.DataFrame(list(human_data.items()), columns=["text", "label"]))
     # We still oversample human data slightly because it's manually verified gold-standard
     df_human = pd.concat([df_human] * 3, ignore_index=True)
     df_raw = pd.concat([df_raw, df_human], ignore_index=True)
@@ -83,9 +101,12 @@ from config import ACTIVE_MODEL
 if "mbert" in ACTIVE_MODEL.lower():
     BASE_MODEL = "bert-base-multilingual-cased"
 else:
-    BASE_MODEL = "./domain_adapted_model" if os.path.exists("./domain_adapted_model") else "google/muril-base-cased"
+    # domain_adapted_model is built from an mBERT checkpoint, so it is NOT MuRIL — use the real MuRIL base.
+    BASE_MODEL = "google/muril-base-cased"
 
-model_id = ACTIVE_MODEL if os.path.exists(ACTIVE_MODEL) else BASE_MODEL
+# Always start from the clean base model. The old fine-tuned folders were trained on the
+# holdout rows, so continuing from them would carry that leak into the new model.
+model_id = BASE_MODEL
 print(f"Loading tokenizer and model from: {model_id}")
 
 tokenizer = AutoTokenizer.from_pretrained(model_id)
@@ -97,6 +118,14 @@ print("Tokenizing dataset...")
 tokenized_datasets = dataset.map(tokenize_function, batched=True)
 
 model = AutoModelForSequenceClassification.from_pretrained(model_id, num_labels=5, id2label=id2label, label2id=label2id, ignore_mismatched_sizes=True)
+
+# Small GPUs (< 8 GB, e.g. a 4 GB laptop RTX 3050): freeze the word-embedding table.
+# MuRIL's 197k-word vocabulary is ~150M of its ~238M parameters; training it needs ~4.5 GB,
+# frozen it needs ~2.7 GB and runs ~7x faster. All transformer layers are still fine-tuned.
+if torch.cuda.is_available() and torch.cuda.get_device_properties(0).total_memory < 8 * 2**30:
+    model.base_model.embeddings.word_embeddings.weight.requires_grad_(False)
+    n_train = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    print(f"Small GPU detected: word embeddings frozen ({n_train/1e6:.0f}M trainable parameters)")
 
 # %%
 # ==========================================
@@ -134,7 +163,7 @@ training_args = TrainingArguments(
     num_train_epochs=2,
     weight_decay=0.01,
     save_strategy="epoch",
-    logging_dir="./logs",
+    save_total_limit=1,          # keep only the latest checkpoint (each one is ~2.8 GB)
     logging_steps=50,
     fp16=torch.cuda.is_available(),
     use_cpu=not torch.cuda.is_available()

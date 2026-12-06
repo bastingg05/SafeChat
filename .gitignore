@@ -50,3 +50,18 @@ out.txt
 err.txt
 
 datasets/
+
+# Meme moderation (images, features, trained classifier)
+uploads/
+meme_model/
+datasets/memes/
+datasets/image_hashes.json
+datasets/image_feedback.csv
+*.7z
+*.7z.*
+
+# Meme dataset images (not ours to redistribute) and run logs
+memes_dataset_400/
+*_log.txt
+scratch/
+.claude/

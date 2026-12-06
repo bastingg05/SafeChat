@@ -1,0 +1,7 @@
+engine,images,cer_all,cer_Malayalam,cer_Manglish,cer_English,sec_per_image
+tesseract_current,300,0.531,0.6,0.475,0.43,3.655
+tesseract_1pass,300,0.698,0.782,0.669,0.486,0.725
+tesseract_1pass_conf30,300,0.665,0.728,0.642,0.51,0.707
+tesseract_raw_noconf,300,0.642,0.647,0.613,0.696,1.039
+surya,300,0.274,0.245,0.262,0.398,2.904
+tesseract_raw_psm11,300,0.51,0.543,0.467,0.504,0.805
