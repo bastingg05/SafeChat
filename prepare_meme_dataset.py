@@ -206,7 +206,19 @@ def main():
     n_dup = len(df) - df["group"].nunique()
 
     # 3. split
-    df["split"] = group_split(df)
+    # a fixed split file wins (shared with the text dataset), else a fresh group split
+    fixed = os.path.join(OUT_DIR, "meme_split.csv")
+    if os.path.exists(fixed):
+        fs = pd.read_csv(fixed)
+        by_name = dict(zip(fs["Image_Filename"].astype(str), fs["split"]))
+        df["split"] = [by_name.get(os.path.basename(p)) for p in df["image_path"]]
+        missing = df["split"].isna()
+        if missing.any():
+            df.loc[missing, "split"] = group_split(df[missing])
+        crossing = df.groupby("group")["split"].nunique()
+        print(f"Using fixed split {fixed}; {int((crossing > 1).sum())} duplicate groups span two splits (listed in audit)")
+    else:
+        df["split"] = group_split(df)
 
     # 4. OCR
     if not args.no_ocr:
@@ -252,6 +264,13 @@ def main():
         lines += ["", "Unreadable files (first 20):", *[f"  {a}: {b}" for a, b in unreadable[:20]]]
     if unlabeled:
         lines += ["", "Unlabelled files (first 20):", *[f"  {a}" for a in unlabeled[:20]]]
+    crossing_groups = df.groupby("group")["split"].nunique()
+    crossing_groups = crossing_groups[crossing_groups > 1].index
+    if len(crossing_groups):
+        lines += ["", "Near-duplicates that sit in different splits (first 20 groups):"]
+        for g in list(crossing_groups)[:20]:
+            part = df[df["group"] == g]
+            lines.append("  " + " | ".join(f"{p} [{s}]" for p, s in zip(part["image_path"], part["split"])))
     if len(conflicts):
         lines += ["", "Label conflicts (first 20 groups):"]
         for g in list(conflicts)[:20]:

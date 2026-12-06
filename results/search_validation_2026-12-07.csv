@@ -1,0 +1,15 @@
+family,candidate,path,val F1 @0.5,val best F1,at cutoff,val ROC-AUC
+mbert,mbert_lr5e-5 checkpoint-7824,./search_runs/mbert_lr5e-5/checkpoint-7824,0.8857142857142857,0.896551724137931,0.33,0.9738984674329502
+mbert,mbert_lr5e-5 checkpoint-5216,./search_runs/mbert_lr5e-5/checkpoint-5216,0.8527131782945736,0.8920863309352518,0.22,0.9662655651340997
+mbert,mbert_lr3e-5 checkpoint-7824,./search_runs/mbert_lr3e-5/checkpoint-7824,0.8714285714285714,0.8714285714285714,0.43,0.974886254789272
+mbert,"baseline run 2 (lr 2e-5, 2 ep)",./finetuned_model_mbert,0.8613138686131386,0.8666666666666667,0.08,0.9759638409961686
+mbert,mbert_lr3e-5 checkpoint-5216,./search_runs/mbert_lr3e-5/checkpoint-5216,0.8296296296296296,0.8531468531468531,0.07,0.962404214559387
+mbert,mbert_lr3e-5 checkpoint-2608,./search_runs/mbert_lr3e-5/checkpoint-2608,0.8142857142857143,0.8356164383561644,0.21,0.9625538793103448
+mbert,mbert_lr5e-5 checkpoint-2608,./search_runs/mbert_lr5e-5/checkpoint-2608,0.8244274809160306,0.8307692307692308,0.52,0.9460608237547893
+muril,muril_lr3e-5 checkpoint-7824,./search_runs/muril_lr3e-5/checkpoint-7824,0.9142857142857143,0.9219858156028369,0.2,0.9783584770114943
+muril,muril_lr3e-5 checkpoint-5216,./search_runs/muril_lr3e-5/checkpoint-5216,0.8656716417910447,0.8905109489051095,0.05,0.9619552203065134
+muril,muril_lr5e-5 checkpoint-7824,./search_runs/muril_lr5e-5/checkpoint-7824,0.8759124087591241,0.8840579710144928,0.2,0.9550706417624522
+muril,muril_lr5e-5 checkpoint-5216,./search_runs/muril_lr5e-5/checkpoint-5216,0.8125,0.8823529411764706,0.08,0.9263948754789272
+muril,"baseline run 2 (lr 2e-5, 2 ep)",./finetuned_model,0.8148148148148148,0.8732394366197183,0.29,0.9557890325670498
+muril,muril_lr3e-5 checkpoint-2608,./search_runs/muril_lr3e-5/checkpoint-2608,0.8346456692913385,0.8676470588235294,0.15,0.9656070402298851
+muril,muril_lr5e-5 checkpoint-2608,./search_runs/muril_lr5e-5/checkpoint-2608,0.8095238095238095,0.8270676691729323,0.21,0.9390565134099617

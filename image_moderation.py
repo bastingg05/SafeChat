@@ -331,20 +331,23 @@ def nsfw_scores(images):
     return np.array([next((r["score"] for r in res if r["label"].lower() == "nsfw"), 0.0) for res in out])
 
 
-def get_text_encoder():
-    """Encoder of the active text model (classification head dropped) for OCR-text vectors."""
-    if "text_enc" not in _models:
+def get_text_encoder(model_path=None):
+    """Encoder of a text model (classification head dropped) for OCR-text vectors.
+    model_path defaults to the active text model; a trained meme model passes the one it was trained with."""
+    model_path = model_path or config.ACTIVE_MODEL
+    key = f"text_enc:{model_path}"
+    if key not in _models:
         from transformers import AutoModel, AutoTokenizer
-        tok = AutoTokenizer.from_pretrained(config.ACTIVE_MODEL)
-        enc = AutoModel.from_pretrained(config.ACTIVE_MODEL).to(_device()).eval()
-        _models["text_enc"] = (tok, enc)
-    return _models["text_enc"]
+        tok = AutoTokenizer.from_pretrained(model_path)
+        enc = AutoModel.from_pretrained(model_path).to(_device()).eval()
+        _models[key] = (tok, enc)
+    return _models[key]
 
 
-def text_features(texts):
+def text_features(texts, model_path=None):
     """Mean-pooled, L2-normalised vectors for OCR texts, shape (n, hidden). Empty text -> zeros."""
     import torch
-    tok, enc = get_text_encoder()
+    tok, enc = get_text_encoder(model_path)
     safe = [t if t.strip() else "[EMPTY]" for t in texts]
     with torch.no_grad():
         batch = tok(safe, padding=True, truncation=True, max_length=64, return_tensors="pt").to(_device())
@@ -357,12 +360,13 @@ def text_features(texts):
     return vec
 
 
-def combined_features(images, texts, preprocess=None):
-    """Feature row used by the trained meme model: [CLIP image (512) | text vector | has_text]."""
+def combined_features(images, texts, preprocess=None, text_model=None):
+    """Feature row used by the trained meme model: [CLIP image (512) | text vector | has_text].
+    text_model must be the text model the meme classifier was trained with (stored in its joblib)."""
     if preprocess:
         texts = [preprocess(t) if t else "" for t in texts]
     img = clip_image_features(images)
-    txt = text_features(texts)
+    txt = text_features(texts, text_model)
     has_text = np.array([[1.0 if t.strip() else 0.0] for t in texts])
     return np.hstack([img, txt, has_text])
 
@@ -445,7 +449,10 @@ class ImageModerator:
         # 4. picture (the meme model trained on the same OCR engine's captions)
         meme = get_meme_model(engine)
         if meme is not None:
-            X = combined_features(frames, [caption] * len(frames), self.preprocess)
+            # The caption vector must come from the text model this meme classifier was trained with,
+            # not whichever chat model is active (the classifier only knows that model's vectors).
+            X = combined_features(frames, [caption] * len(frames), self.preprocess,
+                                  text_model=meme.get("text_model", "./finetuned_model_mbert"))
             meme_score = float(meme["model"].predict_proba(X)[:, 1].max())
             # rescale so the trained cutoff lines up with the shared threshold
             details["meme_model"] = meme_score

@@ -259,13 +259,26 @@ def preprocess_text(text):
     _PATTI_SLUR_PREV   = {'person','nee','ivan','avan','aval','ival','da','poda','edi','eda'}
     _PATTI_SLUR_NEXT   = {'aanu','is','pole','thanne','mathram','alle','ano','nee'}
 
+    # Puppy words (pattikutti, patti kunju) are a pet, not an insult.
+    # Object / possessive forms (pattine, pattiye, pattikku, pattiyude ...) talk ABOUT a dog
+    # ("da pattine kootil ninnu mattamo" = hey, can you move the dog out of the cage);
+    # calling someone a dog uses the bare word (da patti, nee oru patti aanu) or -yanu / -kal.
+    # Those forms are an insult only in a comparison ("pattiye pole" = like a dog).
+    _PATTI_PUPPY  = re.compile(r'^patti+(?:kutti|kunj|kuti)')
+    _PATTI_OBJECT = re.compile(r'^patti+(?:ne|ye|kku|ude|yude|yku)$')
+    _PATTI_LIKE   = {'pole', 'mathiri', 'polulla', 'polathe'}
+
     _pt_words = text.split()
     for _pi, _pw in enumerate(_pt_words):
         if not _PATTI_RE.match(_pw):
             continue
         _prev_p = _pt_words[_pi - 1] if _pi > 0 else ''
         _next_p = _pt_words[_pi + 1] if _pi < len(_pt_words) - 1 else ''
-        if _prev_p in _PATTI_ABOUT or _next_p in _PATTI_ABOUT:
+        if _PATTI_PUPPY.match(_pw) or re.match(r'^(?:kutti|kuti|kunj)', _next_p):
+            _pt_words[_pi] = 'dog_animal'
+        elif _PATTI_OBJECT.match(_pw):
+            _pt_words[_pi] = 'dog_slur' if _next_p in _PATTI_LIKE else 'dog_animal'
+        elif _prev_p in _PATTI_ABOUT or _next_p in _PATTI_ABOUT:
             _pt_words[_pi] = 'about'
         elif _prev_p in _PATTI_SLUR_PREV or _next_p in _PATTI_SLUR_NEXT:
             _pt_words[_pi] = 'dog_slur'

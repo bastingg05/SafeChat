@@ -805,15 +805,21 @@
     }
   }
 
-  async function fetchCurrentModel() {
+  // Shows the model the server is really using. If the server is still starting (page opened
+  // during a restart), keep retrying instead of leaving the dropdown on its first option.
+  async function fetchCurrentModel(retries = 40) {
+    const select = document.getElementById('model-select');
     try {
       const res = await fetch(`${API}/api/current_model`);
       const data = await res.json();
       if (data.model) {
-        document.getElementById('model-select').value = data.model;
+        select.value = data.model;
+        select.title = `Server is using ${data.model}`;
       }
     } catch (err) {
-      console.error("Could not fetch current model", err);
+      select.title = 'Waiting for the server…';
+      if (retries > 0) setTimeout(() => fetchCurrentModel(retries - 1), 3000);
+      else console.error("Could not fetch current model", err);
     }
   }
 

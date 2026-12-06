@@ -12,7 +12,7 @@ AVAILABLE_MODELS = {
     "./finetuned_model_mbert": "mBERT",
 }
 # The model used across the whole application (must be a key above).
-ACTIVE_MODEL = "./finetuned_model_mbert"
+ACTIVE_MODEL = "./finetuned_model"  # MuRIL tuned (7 Dec 2026 search: higher F1, recall and ROC-AUC than mBERT)
 
 # ==========================================
 # MEME / STICKER MODERATION
@@ -22,7 +22,14 @@ ACTIVE_MODEL = "./finetuned_model_mbert"
 OCR_ENGINE = "surya"
 SURYA_URL = "http://127.0.0.1:5055"
 SURYA_TIMEOUT = 60                  # seconds; the first request after start can be slow
-OFFENSIVE_THRESHOLD = 0.8           # shared cutoff for text, voice and images
+OFFENSIVE_THRESHOLD = 0.8           # shared cutoff for images (meme captions, pictures, NSFW) and the fallback for text
+# Per-model cutoff for text and voice messages. Chosen on the real comments of the validation split
+# (536 comments, 72 offensive), never on a test set: the cutoff with the highest offensive F1 there.
+# Results: results/muril_tuning_eval_2026-12-06.csv. A model not listed uses OFFENSIVE_THRESHOLD.
+MODEL_THRESHOLDS = {
+    "./finetuned_model": 0.9,         # MuRIL tuned (lr 3e-5, epoch 3); run 2 is in finetuned_model_muril_run2 (0.32)
+    "./finetuned_model_mbert": 0.62,  # mBERT (run 2)
+}
 ACTIVE_MEME_MODEL = "./meme_model"  # trained combined classifier (Phase 3); zero-shot CLIP until it exists
 CLIP_MODEL = "openai/clip-vit-base-patch32"
 NSFW_MODEL = "Falconsai/nsfw_image_detection"

@@ -73,7 +73,7 @@ FEEDBACK_LOG  = os.path.join(os.path.dirname(__file__), "datasets", "feedback_lo
 ACTIVE_USERNAMES = set()
 
 # Labels people may assign through feedback. Old raw-dataset names are mapped to model labels.
-VALID_LABELS = {"Not_offensive", "Not_in_intended_language", "Off_target_group", "Profanity", "Off_target_ind"}
+VALID_LABELS = {"Not_offensive", "Not_in_intended_language", "Off_target_group", "Profanity", "Off_target_ind", "Offensive"}
 LEGACY_LABELS = {
     "Offensive_Untargetede": "Profanity",
     "Offensive_Targeted_Insult_Group": "Off_target_group",
@@ -146,6 +146,25 @@ except Exception as e:
     print(f"Error loading Whisper model: {e}")
     whisper_stt = None
 
+
+def load_audio_16k(path):
+    """Decode any audio file (the browser sends webm/opus) to 16 kHz mono float32 for Whisper.
+    faster-whisper 1.2.1's own decoder passes av.open(metadata_errors=...), which PyAV 15+ removed,
+    so every recording failed with a TypeError. Decoding here works with any PyAV version."""
+    import av
+    import numpy as np
+    resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
+    chunks = []
+    with av.open(path, mode="r") as container:
+        for frame in container.decode(audio=0):
+            for out in resampler.resample(frame):
+                chunks.append(out.to_ndarray().reshape(-1))
+        for out in resampler.resample(None):  # flush
+            chunks.append(out.to_ndarray().reshape(-1))
+    if not chunks:
+        return np.zeros(0, dtype=np.float32)
+    return np.concatenate(chunks).astype(np.float32) / 32768.0
+
 SAFE_LABELS = {"Not_offensive", "Not_in_intended_language"}
 
 LABEL_META = {
@@ -154,6 +173,7 @@ LABEL_META = {
     "Off_target_group":        {"display": "Group Hate Speech",     "severity": "high"},
     "Profanity":               {"display": "Profanity / Vulgarity", "severity": "high"},
     "Off_target_ind":          {"display": "Personal Attack",       "severity": "high"},
+    "Offensive":               {"display": "Offensive",             "severity": "high"},  # two-class models (v2)
 }
 
 import chromadb
@@ -227,7 +247,13 @@ def classify(text: str, is_audio: bool = False) -> dict:
             if distances and distances[0] < 0.05:
                 best_label = metadatas[0].get('label', 'Not_offensive')
                 is_offensive = best_label not in SAFE_LABELS
-                
+                # Preprocessing has already decided this 'patti' is a pet, not an insult. The index holds
+                # short entries that were reduced to just "dog_animal" (e.g. a bare "patti" marked offensive),
+                # so a near-exact match there says nothing about this message: let the model decide.
+                if is_offensive and 'dog_animal' in processed_text.split():
+                    print(f"ChromaDB offensive match ignored for a pet reference: '{processed_text}'")
+                    is_offensive = False
+
                 if is_offensive:
                     # OFFENSIVE ChromaDB Hit: Fast bypass as before
                     print(f"Bypassing AI -> ChromaDB Semantic Search offensive hit! Distance: {distances[0]:.3f}, Label: {best_label}")
@@ -324,7 +350,9 @@ def classify(text: str, is_audio: bool = False) -> dict:
             safe_score = 0.01
             results = [{"label": gated_label, "score": 0.99}, {"label": "Not_offensive", "score": 0.01}]
 
-    is_offensive = offensive_score > config.OFFENSIVE_THRESHOLD  # 0.8 by default: favours precision, fewer false alarms
+    # Each model has its own cutoff (config.MODEL_THRESHOLDS), tuned on validation data; 0.8 if not listed.
+    threshold = config.MODEL_THRESHOLDS.get(MODEL_DIR, config.OFFENSIVE_THRESHOLD)
+    is_offensive = offensive_score > threshold
 
     # If keyword gating fired, force the top label
     if offensive_score == 0.99 and is_slur_found:
@@ -335,10 +363,10 @@ def classify(text: str, is_audio: bool = False) -> dict:
     meta = LABEL_META.get(top["label"], {"display": top["label"], "severity": "unknown"})
 
     # Determine UI severity bucket
+    # Every flagged message is blurred: with per-model cutoffs below 0.8, a separate "mild" (unblurred)
+    # band would let flagged messages through visibly.
     if not is_offensive:
         bucket = "safe"
-    elif offensive_score < 0.80:
-        bucket = "mild"
     elif offensive_score < 0.95:
         bucket = "high"
     else:
@@ -719,7 +747,7 @@ def transcribe_audio():
     try:
         audio_file.save(tmp_path)
         # Run Whisper inference
-        segments, info = whisper_stt.transcribe(tmp_path, beam_size=5)
+        segments, info = whisper_stt.transcribe(load_audio_16k(tmp_path), beam_size=5)
         transcribed_text = "".join([segment.text for segment in segments]).strip()
         
         # ─────────────────────────────────────────────

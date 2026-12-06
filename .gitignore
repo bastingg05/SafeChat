@@ -65,3 +65,12 @@ memes_dataset_400/
 *_log.txt
 scratch/
 .claude/
+finetuned_model_mbert_5class_backup/
+finetuned_model_muril_5class_backup/
+finetuned_model_mbert_v2/
+finetuned_model_muril_v2/
+finetuned_model_muril_run2/
+finetuned_model_muril_run3/
+search_runs/
+finetuned_model_muril_tuned/
+finetuned_model_mbert_tuned/
