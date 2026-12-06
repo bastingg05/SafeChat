@@ -36,3 +36,22 @@ are not comparable between runs because the holdout itself changed.
 
 Charts: `confusion_matrix_human.png`, `confidence_histogram_human.png` (holdout);
 `results/confusion_matrix_unseen.png`, `results/confidence_histogram_unseen.png` (real test).
+
+## Experiment 2026-12-06: cap template sentences (not adopted)
+
+Training data had ~20,500 template offensive sentences (about 700 distinct patterns) against ~340 real
+offensive DravidianCodeMix comments. Run 3 capped template rows at 2,000 per label and repeated the real
+offensive comments 3x (14,507 rows, 2 epochs, mBERT). Decided before scoring; scored once.
+
+| Real comments | Model | F1 @0.8 | Precision | Recall | ROC-AUC | PR-AUC |
+|---|---|---|---|---|---|---|
+| DCM test (2,001, 79 offensive) | run 2 (all templates) | 0.340 | 0.387 | 0.304 | 0.847 | 0.299 |
+| | run 3 (templates capped) | 0.360 | 0.323 | 0.405 | 0.808 | 0.233 |
+| Real part of holdout (2,305, 81 offensive) | run 2 | 0.278 | 0.317 | 0.247 | 0.800 | 0.300 |
+| | run 3 | 0.292 | 0.278 | 0.309 | 0.827 | 0.280 |
+
+Holdout (mostly templates) F1: run 2 0.963, run 3 0.924.
+
+Run 3 shifts the operating point (more recall, less precision) without better ranking, and loses on
+template-style messages. Run 2 stays the active model. The limit is the ~420 real offensive examples:
+more real labelled offensive Malayalam data is needed, not a different mix of the same data.
