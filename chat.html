@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SafeChat — Malayalam Hate Speech Guard</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🛡️</text></svg>">
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
   <style>
@@ -312,6 +313,16 @@
     .msg-bubble.extreme .msg-text { filter: blur(6px); transition: filter 0.3s; user-select: none; }
     .msg-bubble.extreme.revealed .msg-text { filter: blur(0); }
     .msg-bubble.extreme { border: 1px solid rgba(239,68,68,0.5); }
+
+    /* Memes & stickers */
+    .msg-image { display:block; max-width:260px; max-height:260px; border-radius:10px; margin-bottom:4px; }
+    .msg-image.sticker { max-width:160px; max-height:160px; background:transparent; }
+    .msg-bubble.high .msg-image, .msg-bubble.extreme .msg-image { filter: blur(22px); transition: filter 0.3s; }
+    .msg-bubble.high.revealed .msg-image, .msg-bubble.extreme.revealed .msg-image { filter: blur(0); }
+    .msg-caption { font-size:0.75rem; color:rgba(255,255,255,0.6); }
+    /* A flagged image's OCR caption is as offensive as the image: hide it until revealed. */
+    .msg-bubble.high .msg-caption, .msg-bubble.extreme .msg-caption { filter: blur(6px); user-select: none; transition: filter 0.3s; }
+    .msg-bubble.high.revealed .msg-caption, .msg-bubble.extreme.revealed .msg-caption { filter: blur(0); user-select: auto; }
 
     /* Warning overlay */
     .warn-overlay {
@@ -743,6 +754,10 @@
         placeholder="Type a Malayalam / Manglish message…"
         rows="1"
       ></textarea>
+      <input type="file" id="image-input" accept="image/*,.webp,.gif,.webm" style="display:none" onchange="sendImage(this)">
+      <button class="send-btn" id="image-btn" onclick="document.getElementById('image-input').click()" title="Send a meme or sticker">
+        🖼️
+      </button>
       <button class="send-btn" id="mic-btn" onclick="toggleRecording()" title="Tap to Dictate">
         🎤
       </button>
@@ -790,15 +805,21 @@
     }
   }
 
-  async function fetchCurrentModel() {
+  // Shows the model the server is really using. If the server is still starting (page opened
+  // during a restart), keep retrying instead of leaving the dropdown on its first option.
+  async function fetchCurrentModel(retries = 40) {
+    const select = document.getElementById('model-select');
     try {
       const res = await fetch(`${API}/api/current_model`);
       const data = await res.json();
       if (data.model) {
-        document.getElementById('model-select').value = data.model;
+        select.value = data.model;
+        select.title = `Server is using ${data.model}`;
       }
     } catch (err) {
-      console.error("Could not fetch current model", err);
+      select.title = 'Waiting for the server…';
+      if (retries > 0) setTimeout(() => fetchCurrentModel(retries - 1), 3000);
+      else console.error("Could not fetch current model", err);
     }
   }
 
@@ -979,9 +1000,17 @@
     /* Bubble */
     const revealedClass = msg.revealed ? 'revealed' : '';
     const audioPrefix = msg.is_audio ? '<span style="color:var(--green-light)">🎤 [Transcribed Voice]</span><br>' : '';
+    let bodyHtml;
+    if (msg.is_image) {
+      const imgClass = msg.image_kind === 'sticker' ? 'msg-image sticker' : 'msg-image';
+      const caption = msg.ocr_text ? `<span class="msg-caption">📝 ${escapeHtml(msg.ocr_text)}</span>` : '';
+      bodyHtml = `<img class="${imgClass}" src="${API}${msg.image_url}" alt="${msg.image_kind || 'image'}">${caption}`;
+    } else {
+      bodyHtml = `<span class="msg-text">${audioPrefix}${escapeHtml(msg.text)}</span>`;
+    }
     html += `
       <div class="msg-bubble ${msg.bucket !== 'safe' ? msg.bucket : ''} ${revealedClass}" id="bubble-${msg.id}">
-        <span class="msg-text">${audioPrefix}${escapeHtml(msg.text)}</span>
+        ${bodyHtml}
         <span class="msg-time">${msg.timestamp}</span>
       </div>`;
 
@@ -993,8 +1022,7 @@
         <div class="warn-overlay ${msg.bucket}">
           <span class="warn-icon">${sev.icon}</span>
           <div class="warn-body">
-            <div class="warn-label">${msg.label_display} &nbsp;·&nbsp; ${pct}% offensive</div>
-            <div class="warn-score">Model confidence in offensiveness</div>
+            <div class="warn-label">${msg.label_display}</div>
             <div style="margin-top:6px;">
               ${msg.bucket !== 'mild' ? `<button class="reveal-btn" onclick="toggleReveal('${msg.id}')" id="reveal-btn-${msg.id}">
                 ${msg.revealed ? '🙈 Hide' : '👁️ Reveal'}
@@ -1030,8 +1058,9 @@
     container.scrollTop = container.scrollHeight;
 
     /* Update sidebar last message */
+    const preview = msg.is_image ? (msg.image_kind === 'sticker' ? '🖼️ Sticker' : '🖼️ Meme') : msg.text;
     document.getElementById('last-msg').textContent =
-      msg.is_offensive ? `⚠️ ${msg.text.slice(0, 28)}…` : msg.text.slice(0, 32);
+      msg.is_offensive ? `⚠️ ${preview.slice(0, 28)}…` : preview.slice(0, 32);
   }
 
   /* ─── Toggle reveal ──────────────────────────────── */
@@ -1061,7 +1090,7 @@
     const r = await fetch(`${API}/api/feedback`, {
       method: 'POST',
       headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ message_id: id, correct_label: 'Offensive_Untargetede' })
+      body: JSON.stringify({ message_id: id, correct_label: 'Profanity' })
     });
     const res = await r.json();
 
@@ -1149,7 +1178,7 @@
     el.className = 'feedback-item';
     el.innerHTML = `
       <div class="fb-text">${escapeHtml(msg.text)}</div>
-      <div class="fb-meta">🚩 ${msg.label_display} · ${(msg.offensive_score*100).toFixed(0)}% · just now</div>`;
+      <div class="fb-meta">🚩 ${msg.label_display} · just now</div>`;
     list.prepend(el);
   }
 
@@ -1189,9 +1218,9 @@
 
       /* Toast for offensive messages */
       if (msg.bucket === 'extreme') {
-        showToast(`Extreme hate speech blocked! (${(msg.offensive_score*100).toFixed(0)}%)`, 'danger');
+        showToast(`Extreme hate speech blocked!`, 'danger');
       } else if (msg.bucket === 'high') {
-        showToast(`Offensive content detected — blurred (${(msg.offensive_score*100).toFixed(0)}%)`, 'warn');
+        showToast(`Offensive content detected — blurred`, 'warn');
       } else if (msg.bucket === 'mild') {
         showToast(`Mild offensive language flagged`, 'warn');
       }
@@ -1202,6 +1231,34 @@
       sendBtn.disabled = false;
       lastInputWasVoice = false;
       input.focus();
+    }
+  }
+
+  /* ─── Send a meme or sticker ──────────────────────── */
+  async function sendImage(inputEl) {
+    const file = inputEl.files && inputEl.files[0];
+    inputEl.value = '';
+    if (!file) return;
+    if (file.size > 15 * 1024 * 1024) { showToast('Image too large (max 15 MB)', 'danger'); return; }
+    const isSticker = /\.(webp|webm)$/i.test(file.name);
+    const form = new FormData();
+    form.append('image', file);
+    form.append('client_id', MY_CLIENT_ID);
+    form.append('username', MY_USERNAME || 'Guest');
+    form.append('guard_on', isGuardOn ? 'true' : 'false');
+    form.append('kind', isSticker ? 'sticker' : 'meme');
+    document.getElementById('typing').classList.add('active');
+    try {
+      const r = await fetch(`${API}/api/send_image`, { method: 'POST', body: form });
+      const msg = await r.json();
+      if (!r.ok) throw new Error(msg.error || 'Server error');
+      renderMessage(msg);
+      updateStats();
+      if (msg.is_offensive) showToast(`${msg.label_display} — blurred`, msg.bucket === 'extreme' ? 'danger' : 'warn');
+    } catch (e) {
+      showToast(`❌ Could not send image: ${e.message}`, 'danger');
+    } finally {
+      document.getElementById('typing').classList.remove('active');
     }
   }
 

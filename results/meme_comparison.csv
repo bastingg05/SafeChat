@@ -1,0 +1,9 @@
+model,trained,threshold,accuracy,precision,recall,f1,macro_f1,roc_auc
+Zero-shot CLIP,no,0.28,0.58,0.5604,0.7422,0.6386,0.5686,0.6063
+Text only (current app),no,0.034,0.7578,0.7788,0.72,0.7483,0.7574,0.8313
+"Text only (current app, cutoff 0.8)",no,0.8,0.6556,0.8571,0.3733,0.5201,0.6257,0.8313
+Picture only (trained),yes,0.615,0.7022,0.7571,0.5956,0.6667,0.6988,0.8061
+Text only (trained),yes,0.534,0.7067,0.746,0.6267,0.6812,0.7048,0.8136
+Combined (trained),yes,0.533,0.7556,0.7751,0.72,0.7465,0.7552,0.853
+"Text only (human captions, reference)",yes,0.549,0.7289,0.7845,0.6311,0.6995,0.7263,0.8399
+"Combined (human captions, reference)",yes,0.569,0.78,0.8351,0.6978,0.7603,0.7785,0.8731

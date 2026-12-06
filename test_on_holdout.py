@@ -52,7 +52,7 @@ hf_dataset = Dataset.from_dict({"text": processed_texts})
 
 results = []
 # Iterate through predictions
-for i, ((_, row), preds) in enumerate(zip(df.iterrows(), classifier(KeyDataset(hf_dataset, "text"), batch_size=32))):
+for i, ((_, row), preds) in enumerate(zip(df.iterrows(), classifier(KeyDataset(hf_dataset, "text"), batch_size=32, truncation=True, max_length=512))):
     safe_score = sum(r["score"] for r in preds if r["label"] in SAFE_LABELS)
     offensive_score = 1.0 - safe_score
     
@@ -73,34 +73,18 @@ for i, ((_, row), preds) in enumerate(zip(df.iterrows(), classifier(KeyDataset(h
 
 df_results = pd.DataFrame(results)
 
-# 3. Find Best Threshold
-import numpy as np
-
-best_threshold = 0.8
-best_f1 = 0
-best_metrics = {}
+# 3. Apply the app's fixed threshold. Tuning a threshold on the test set would inflate the scores.
+from config import OFFENSIVE_THRESHOLD as best_threshold
 
 true_labels = df_results["true_label"].tolist()
-
-print("Searching for optimal threshold...")
-for threshold in np.arange(0.01, 0.99, 0.01):
-    pred_labels = ["Offensive" if score > threshold else "Not_offensive" for score in df_results["offensive_score"]]
-    f1 = f1_score(true_labels, pred_labels, pos_label="Offensive", zero_division=0)
-    if f1 > best_f1:
-        best_f1 = f1
-        best_threshold = threshold
-        best_metrics = {
-            "accuracy": accuracy_score(true_labels, pred_labels),
-            "precision": precision_score(true_labels, pred_labels, pos_label="Offensive", zero_division=0),
-            "recall": recall_score(true_labels, pred_labels, pos_label="Offensive", zero_division=0),
-            "f1": f1
-        }
-
-print(f"\nOptimal threshold found: {best_threshold:.2f}")
-
-# Apply best threshold
 df_results["predicted"] = ["Offensive" if score > best_threshold else "Not_offensive" for score in df_results["offensive_score"]]
 pred_labels = df_results["predicted"].tolist()
+best_metrics = {
+    "accuracy": accuracy_score(true_labels, pred_labels),
+    "precision": precision_score(true_labels, pred_labels, pos_label="Offensive", zero_division=0),
+    "recall": recall_score(true_labels, pred_labels, pos_label="Offensive", zero_division=0),
+    "f1": f1_score(true_labels, pred_labels, pos_label="Offensive", zero_division=0),
+}
 
 print("=" * 55)
 print(f"   REAL-WORLD EVALUATION RESULTS (Threshold: {best_threshold:.2f})")
@@ -132,7 +116,7 @@ print("Saved 📊 confusion_matrix_human.png")
 # 5. Save Confidence Histogram
 plt.figure(figsize=(8, 6))
 sns.histplot(data=df_results, x="offensive_score", hue="true_label", bins=50, kde=False, palette={"Not_offensive": "blue", "Offensive": "red"}, multiple="layer", alpha=0.5)
-plt.axvline(0.8, color='black', linestyle='--', label='Threshold (0.8)')
+plt.axvline(best_threshold, color='black', linestyle='--', label=f'Threshold ({best_threshold})')
 plt.title('AI Confidence Distribution (Real Human Data)', fontsize=14)
 plt.xlabel('Predicted Offensive Probability')
 plt.ylabel('Number of Sentences')

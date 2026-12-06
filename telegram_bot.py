@@ -20,6 +20,8 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
     level=logging.INFO
 )
+# httpx logs every request URL at INFO, and Telegram URLs contain the bot token. Keep only its warnings/errors.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Intercepts messages, checks them with SafeChat, and deletes if offensive."""
@@ -141,6 +143,68 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         logging.error(f"Failed to process voice note: {e}")
 
+SEND_IMAGE_URL = "http://127.0.0.1:5000/api/send_image"
+
+
+async def handle_image(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Memes (photos, GIFs) and stickers: send to SafeChat, delete if offensive."""
+    msg = update.message
+    if not msg:
+        return
+    user = msg.from_user
+    username = user.first_name if user else "TelegramUser"
+
+    try:
+        if msg.sticker:
+            st = msg.sticker
+            kind = "sticker"
+            if st.is_animated:
+                # .tgs animations are not images: use the still thumbnail Telegram provides
+                if not st.thumbnail:
+                    logging.info("Animated sticker without thumbnail; skipped")
+                    return
+                tg_file, name = await st.thumbnail.get_file(), "sticker_thumb.webp"
+            elif st.is_video:
+                tg_file, name = await st.get_file(), "sticker.webm"
+            else:
+                tg_file, name = await st.get_file(), "sticker.webp"
+        elif msg.photo:
+            kind = "meme"
+            tg_file, name = await msg.photo[-1].get_file(), "photo.jpg"   # largest size
+        elif msg.animation:
+            kind = "meme"
+            tg_file, name = await msg.animation.get_file(), "animation.mp4"
+        else:
+            return
+
+        data = await tg_file.download_as_bytearray()
+        logging.info(f"Received {kind} from {username} ({len(data)} bytes)")
+        response = requests.post(
+            SEND_IMAGE_URL,
+            files={"image": (name, bytes(data))},
+            data={"username": f"[Telegram] {username}", "kind": kind},
+            timeout=60,
+        )
+        if response.status_code != 200:
+            logging.error(f"SafeChat image API error {response.status_code}: {response.text[:200]}")
+            return
+        result = response.json()
+        if result.get("is_offensive"):
+            reason = result.get("label_display", "Offensive content")
+            logging.warning(f"Offensive {kind} detected: {reason} (by {result.get('decided_by')})")
+            try:
+                await msg.delete()
+                await context.bot.send_message(
+                    chat_id=update.effective_chat.id,
+                    text=f"⚠️ <b>{html.escape(username)}</b> sent an offensive {kind} ({html.escape(reason)}). It was removed.",
+                    parse_mode="HTML",
+                )
+            except Exception as e:
+                logging.error(f"Failed to delete {kind}. Does the bot have admin rights? Error: {e}")
+    except Exception as e:
+        logging.error(f"Failed to process image: {e}")
+
+
 if __name__ == '__main__':
     if TELEGRAM_TOKEN == "YOUR_TELEGRAM_BOT_TOKEN_HERE":
         print("ERROR: You must replace YOUR_TELEGRAM_BOT_TOKEN_HERE with your actual bot token!")
@@ -154,6 +218,9 @@ if __name__ == '__main__':
     
     # Listen for voice notes and audio
     app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, handle_voice))
+
+    # Listen for memes (photos, GIFs) and stickers
+    app.add_handler(MessageHandler(filters.PHOTO | filters.Sticker.ALL | filters.ANIMATION, handle_image))
     
     print("Bot is listening! Press Ctrl+C to stop.")
     app.run_polling()
